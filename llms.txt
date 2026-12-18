@@ -1,0 +1,23 @@
+# Crosspad
+
+> Crosspad is an open-source macOS app plus a small Android helper that shares a Mac's mouse, trackpad and keyboard with an Android tablet, like Apple's Universal Control does with iPads. The cursor crosses the screen edge between the devices. It works over one USB cable with the Android Open Accessory (AOA v2) protocol, so it needs no root and no developer options; an optional Wi-Fi mode uses adb wireless debugging.
+
+Key facts:
+- Platforms: macOS 15+ (Swift, IOUSBHost, CGEventTap) and Android 11+ (Java helper app with an accessibility service).
+- The Mac registers HID mouse, keyboard and precision-touchpad devices on the tablet over AOA; two-finger trackpad scrolling becomes smooth touchpad scrolling on Android.
+- Mac shortcuts keep their meaning on the tablet (⌘C/⌘V, ⌘Tab, ⌘H); three-finger swipes switch apps.
+- Alternatives it compares itself with: Apple Universal Control (iPad only), Deskflow/Synergy/Input Leap/Barrier (computers only), InputShare (Windows only, adb), scrcpy --otg (no edge crossing).
+- License: Apache-2.0. Repository: https://github.com/CrisjoSsj/crosspad
+
+## Docs
+
+- [README](https://github.com/CrisjoSsj/crosspad/blob/main/README.md): features, comparison, install, first run, shortcuts, limitations, roadmap
+- [Architecture](https://github.com/CrisjoSsj/crosspad/blob/main/docs/ARCHITECTURE.md): state machine, USB accessory and adb transports, wire protocols, design decisions
+- [AGENTS.md](https://github.com/CrisjoSsj/crosspad/blob/main/AGENTS.md): repository map, build and test commands, safety rules for contributors and coding agents
+- [Contributing](https://github.com/CrisjoSsj/crosspad/blob/main/CONTRIBUTING.md)
+
+## Related projects
+
+- [scrcpy](https://github.com/Genymobile/scrcpy): Android mirroring and control; Crosspad's Wi-Fi mode uses its server
+- [Deskflow](https://github.com/deskflow/deskflow): keyboard and mouse sharing between computers
+- [InputShare](https://github.com/InputShare/InputShare): Windows-to-Android input sharing over adb

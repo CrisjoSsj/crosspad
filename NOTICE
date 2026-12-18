@@ -1,0 +1,8 @@
+Crosspad
+Copyright 2026 Crosspad contributors
+
+This product includes HID report descriptors adapted from scrcpy
+(https://github.com/Genymobile/scrcpy), Copyright (C) 2018 Genymobile,
+Copyright (C) 2018-2026 Romain Vimont, licensed under the Apache License 2.0.
+Crosspad's optional Wi-Fi mode talks to the scrcpy-server already installed on
+the user's computer; scrcpy itself is not distributed with Crosspad.

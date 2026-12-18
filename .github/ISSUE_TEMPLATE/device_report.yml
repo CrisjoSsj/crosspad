@@ -1,0 +1,23 @@
+name: Device report
+description: Tell us whether Crosspad works on your tablet
+labels: [device]
+body:
+  - type: input
+    id: tablet
+    attributes:
+      label: Tablet model, Android version and vendor skin
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works?
+      options:
+        - label: Edge crossing and return
+        - label: Keyboard and shortcuts
+        - label: Smooth two-finger scrolling
+        - label: Three-finger gestures and dock
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes

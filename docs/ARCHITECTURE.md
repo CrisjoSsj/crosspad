@@ -56,6 +56,11 @@ The same bytes on both transports (`EdgeEvents.java`, `EdgeEventDecoder.swift`):
 - **Scrolling**: trackpad scroll phases move two virtual fingers on the touchpad (`TwoFingerScroll`); macOS momentum is dropped because Android flings by itself. Mouse wheels stay wheels.
 - **Gestures**: macOS "DockSwipe" events (CG type 30, private fields 110/123/124/132) become helper commands; they are swallowed so the Mac does not switch spaces meanwhile.
 
+## Clipboard (adb mode)
+
+- Mac → tablet: when the cursor crosses, the latest Mac copy is sent once (`ClipboardSync.textToSend`). Entries that password managers mark as concealed or transient are skipped.
+- Tablet → Mac: scrcpy-server reports tablet clipboard changes. They are applied only while the tablet has the cursor or within `ClipboardSync.returnGrace` (2 s) after it comes back, so a tablet app cannot write into the Mac pasteboard while the Mac is in use. A clipboard message longer than scrcpy's limit ends the session.
+
 ## Why not…
 
 - **Bluetooth HID**: macOS does not let apps advertise the HID service.

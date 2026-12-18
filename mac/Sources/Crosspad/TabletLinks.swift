@@ -1,0 +1,52 @@
+import Foundation
+import CrosspadCore
+
+enum TabletLinksError: Error, CustomStringConvertible {
+    case noTablet
+
+    var description: String {
+        "no tablet connected by cable or Wi-Fi"
+    }
+}
+
+/// The three connections to one tablet over one adb device: the edge strip helper,
+/// scrcpy-server (keyboard, text, clipboard) and Crosspad's input server (mouse).
+final class TabletLinks: @unchecked Sendable {
+    let serial: String
+    let edge: EdgeLinkClient
+    let scrcpy: ScrcpySession
+    let input: InputSession
+
+    init(adb: Adb, serial: String) {
+        let device = adb.device(serial)
+        self.serial = serial
+        edge = EdgeLinkClient(adb: device)
+        scrcpy = ScrcpySession(adb: device)
+        input = InputSession(adb: device)
+    }
+
+    var isWireless: Bool {
+        AdbDevices.isWireless(serial)
+    }
+
+    /// Blocking: picks the cable if plugged, else Wi-Fi, reconnecting to the last Wi-Fi address
+    /// when adb has forgotten it (after a restart of adb or of the Mac).
+    static func chooseSerial(adb: Adb, lastWirelessAddress: String?) throws -> String {
+        if let serial = AdbDevices.pick(from: try adb.run(["devices"])) {
+            return serial
+        }
+        if let address = lastWirelessAddress {
+            _ = try? adb.run(["connect", address])
+            if let serial = AdbDevices.pick(from: try adb.run(["devices"])) {
+                return serial
+            }
+        }
+        throw TabletLinksError.noTablet
+    }
+
+    func stop() {
+        edge.stop()
+        scrcpy.stop()
+        input.stop()
+    }
+}

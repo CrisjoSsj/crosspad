@@ -1,0 +1,60 @@
+import CrosspadCore
+
+/// One way of talking to the tablet. USB accessory (AOA) is the default and needs no developer
+/// options; the adb links remain for Wi-Fi and for cables when AOA is unavailable.
+protocol TabletConnection: AnyObject, Sendable {
+    /// Shown in the log and the menu, e.g. "cable USB".
+    var summary: String { get }
+    /// Whether printable keys can be typed as the Mac layout's characters (scrcpy text injection).
+    var typesText: Bool { get }
+    /// Whether trackpad scrolling can go to a virtual touchpad (smooth, with Android's inertia).
+    var supportsTouchpad: Bool { get }
+
+    func sendMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons)
+    func parkPointerAtLeftEdge()
+    func sendKeyboard(_ report: [UInt8])
+    func sendTouchpad(_ report: [UInt8])
+    func sendText(_ text: String)
+    func sendClipboard(_ text: String)
+    func send(_ command: HelperCommand)
+    func keepAwake(forSeconds seconds: Double)
+    func keepAwakeUntilReleased()
+    func allowSleep(afterSeconds seconds: Double)
+    func setSmoothness(_ smoothness: WifiSmoothness)
+    func stop()
+}
+
+/// Defaults for features a connection does not have (USB has no Wi-Fi radio to keep awake).
+extension TabletConnection {
+    var typesText: Bool { false }
+    var supportsTouchpad: Bool { false }
+    func sendTouchpad(_ report: [UInt8]) {}
+    func sendText(_ text: String) {}
+    func sendClipboard(_ text: String) {}
+    func keepAwake(forSeconds seconds: Double) {}
+    func keepAwakeUntilReleased() {}
+    func allowSleep(afterSeconds seconds: Double) {}
+    func setSmoothness(_ smoothness: WifiSmoothness) {}
+}
+
+extension TabletLinks: TabletConnection {
+    var summary: String { isWireless ? "Wi‑Fi (adb)" : "cable (adb)" }
+    var typesText: Bool { true }
+
+    func sendMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons) {
+        input.sendMouse(dx: dx, dy: dy, wheel: wheel, pan: pan, buttons: buttons)
+    }
+
+    func parkPointerAtLeftEdge() { input.parkPointerAtLeftEdge() }
+    func sendKeyboard(_ report: [UInt8]) { scrcpy.sendKeyboard(report) }
+    func sendText(_ text: String) { scrcpy.sendText(text) }
+    func sendClipboard(_ text: String) { scrcpy.sendClipboard(text) }
+    func send(_ command: HelperCommand) { edge.send(command) }
+    func keepAwake(forSeconds seconds: Double) { input.keepAwake(forSeconds: seconds) }
+    func keepAwakeUntilReleased() { input.keepAwakeUntilReleased() }
+    func allowSleep(afterSeconds seconds: Double) { input.allowSleep(afterSeconds: seconds) }
+
+    func setSmoothness(_ smoothness: WifiSmoothness) {
+        input.setBuffer(millis: InputFrame.bufferMillis(forSerial: serial, smoothness: smoothness))
+    }
+}

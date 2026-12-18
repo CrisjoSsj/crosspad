@@ -1,0 +1,60 @@
+/// Which app to show on the tablet after a three-finger swipe.
+public enum AppSwitchDirection: Equatable, Sendable {
+    /// Fingers to the left: like moving to the space on the right on the Mac.
+    case next
+    /// Fingers to the right: back to the app used before.
+    case previous
+}
+
+/// Reads macOS "DockSwipe" gesture events (CG event type 30, HID type 23), the ones the Mac uses
+/// to switch spaces with three fingers. Their fields are private; the values were measured on
+/// a MacBook Air trackpad: field 123 is the axis (1 horizontal, 2 vertical), 132 the phase
+/// (1 began, 2 changed, 4 ended, 8 cancelled) and 124 the progress, positive with fingers to the left.
+public enum AppSwitchSwipe {
+    public static let cgEventType: UInt32 = 30
+    public static let hidTypeField: UInt32 = 110
+    public static let motionField: UInt32 = 123
+    public static let progressField: UInt32 = 124
+    public static let phaseField: UInt32 = 132
+    public static let dockSwipeHIDType: Int64 = 23
+
+    private static let horizontal: Int64 = 1
+    private static let vertical: Int64 = 2
+    private static let ended: Int64 = 4
+    /// Measured swipes ended between 0.3 and 0.8; below this it is a resting touch, not a swipe.
+    private static let minimumProgress = 0.15
+
+    public static func direction(motion: Int64, phase: Int64, progress: Double) -> AppSwitchDirection? {
+        guard motion == horizontal, phase == ended, abs(progress) >= minimumProgress else { return nil }
+        return progress > 0 ? .next : .previous
+    }
+
+    /// What the tablet should do for a finished swipe. Vertical swipes toggle all apps either way,
+    /// like Mission Control: one swipe shows them and the next one hides them again.
+    public static func gesture(motion: Int64, phase: Int64, progress: Double) -> HelperCommand? {
+        if motion == vertical {
+            guard phase == ended, abs(progress) >= minimumProgress else { return nil }
+            return .toggleRecents
+        }
+        return direction(motion: motion, phase: phase, progress: progress).map(HelperCommand.switchApp)
+    }
+}
+
+/// One-byte commands the Mac sends to the tablet helper over the edge link.
+public enum HelperCommand: Equatable, Sendable {
+    /// Asks the helper to send its "PNT1" greeting again, e.g. when the Mac app restarts while the
+    /// USB accessory link stays open.
+    case hello
+    case switchApp(AppSwitchDirection)
+    /// Show or hide all apps (Android recents).
+    case toggleRecents
+
+    public var byte: UInt8 {
+        switch self {
+        case .hello: 0x01
+        case .switchApp(.next): 0x21
+        case .switchApp(.previous): 0x22
+        case .toggleRecents: 0x23
+        }
+    }
+}

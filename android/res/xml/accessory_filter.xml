@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Mac announces itself with these AOA strings; Android then offers this app for it. -->
+<resources>
+    <usb-accessory manufacturer="Crosspad" model="Crosspad" version="1" />
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Crosspad</string>
+    <string name="service_label">Crosspad: regreso del cursor a la Mac</string>
+    <string name="service_description">Detecta cuando el cursor del mouse llega al borde izquierdo de la pantalla y avisa a tu Mac para que el cursor vuelva a ella. Cuando el cursor se queda en el borde inferior, desliza hacia arriba para mostrar el dock. No lee ni guarda el contenido de la pantalla.</string>
+</resources>

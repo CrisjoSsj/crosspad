@@ -1,0 +1,173 @@
+package app.crosspad.tablet;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
+
+import java.io.IOException;
+
+/**
+ * Owns the edge strips. Accessibility overlays are used because HyperOS keeps accessibility
+ * services alive and does not hide their windows over system screens.
+ */
+public final class EdgeService extends AccessibilityService {
+    private static final String TAG = "CrosspadEdgeService";
+
+    /** A short, slow swipe up from the bottom shows the HyperOS dock; a long or fast one goes home. */
+    private static final int DOCK_SWIPE_START_ABOVE_EDGE_PX = 3;
+    private static final int DOCK_SWIPE_DISTANCE_PX = 160;
+    private static final long DOCK_SWIPE_DURATION_MS = 250;
+    /** A sideways swipe on the gesture handle switches to the previous or next app. */
+    private static final int SWITCH_SWIPE_ABOVE_EDGE_PX = 12;
+    private static final float SWITCH_SWIPE_FROM = 0.3f;
+    private static final float SWITCH_SWIPE_TO = 0.7f;
+    private static final long SWITCH_SWIPE_DURATION_MS = 150;
+
+    /** The running service, so commands arriving over USB reach it. */
+    private static volatile EdgeService running;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private EdgeLink link;
+    private EdgeLineView line;
+    private DockStripView dockStrip;
+
+    @Override
+    protected void onServiceConnected() {
+        link = new EdgeLink(command -> mainHandler.post(() -> onCommand(command)));
+        try {
+            link.start();
+        } catch (IOException e) {
+            // The adb socket is only for Wi-Fi; the USB accessory link still works without it.
+            Log.e(TAG, "Could not open the adb edge socket", e);
+            link = null;
+        }
+        WindowManager windowManager = getSystemService(WindowManager.class);
+        line = new EdgeLineView(this, (type, yFraction) -> sendToMac(EdgeEvents.encode(type, yFraction)));
+        windowManager.addView(line, stripLayout(1, WindowManager.LayoutParams.MATCH_PARENT,
+                Gravity.LEFT | Gravity.TOP, "CrosspadEdge"));
+        dockStrip = new DockStripView(this, this::showDock);
+        windowManager.addView(dockStrip, stripLayout(WindowManager.LayoutParams.MATCH_PARENT, 1,
+                Gravity.LEFT | Gravity.BOTTOM, "CrosspadDock"));
+        running = this;
+        Log.i(TAG, "Edge strip ready");
+    }
+
+    /** Commands from the USB accessory link, run on the service's main thread. */
+    static void deliverCommand(int command) {
+        EdgeService service = running;
+        if (service != null) {
+            service.mainHandler.post(() -> service.onCommand(command));
+        }
+    }
+
+    private void sendToMac(byte[] frame) {
+        if (link != null) {
+            link.send(frame);
+        }
+        AccessoryLink.send(frame);
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        // No events are needed: the overlays receive hover input directly.
+    }
+
+    @Override
+    public void onInterrupt() {
+        // Nothing to interrupt: the service gives no spoken or haptic feedback.
+    }
+
+    @Override
+    public void onDestroy() {
+        running = null;
+        if (dockStrip != null) {
+            dockStrip.cancelPending();
+        }
+        removeIfAttached(dockStrip);
+        removeIfAttached(line);
+        if (link != null) {
+            link.stop();
+        }
+        super.onDestroy();
+    }
+
+    private void onCommand(int command) {
+        switch (command) {
+            case EdgeEvents.COMMAND_SWITCH_NEXT_APP:
+                switchApp(true);
+                break;
+            case EdgeEvents.COMMAND_SWITCH_PREVIOUS_APP:
+                switchApp(false);
+                break;
+            case EdgeEvents.COMMAND_TOGGLE_RECENTS:
+                // The recents action toggles: a second swipe closes the overview again.
+                if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
+                    Log.w(TAG, "The system refused to show recent apps");
+                }
+                break;
+            default:
+                Log.w(TAG, "Unknown command from the Mac: " + command);
+                break;
+        }
+    }
+
+    /** Next app: swipe right to left along the handle; previous app: left to right. */
+    private void switchApp(boolean next) {
+        Rect bounds = getSystemService(WindowManager.class).getCurrentWindowMetrics().getBounds();
+        float y = bounds.bottom - SWITCH_SWIPE_ABOVE_EDGE_PX;
+        float from = bounds.width() * (next ? SWITCH_SWIPE_TO : SWITCH_SWIPE_FROM);
+        float to = bounds.width() * (next ? SWITCH_SWIPE_FROM : SWITCH_SWIPE_TO);
+        dispatchSwipe(from, y, to, y, SWITCH_SWIPE_DURATION_MS);
+    }
+
+    private void showDock(float rawX) {
+        Rect bounds = getSystemService(WindowManager.class).getCurrentWindowMetrics().getBounds();
+        float startY = bounds.bottom - DOCK_SWIPE_START_ABOVE_EDGE_PX;
+        dispatchSwipe(rawX, startY, rawX, startY - DOCK_SWIPE_DISTANCE_PX, DOCK_SWIPE_DURATION_MS);
+    }
+
+    private void dispatchSwipe(float fromX, float fromY, float toX, float toY, long durationMs) {
+        Path swipe = new Path();
+        swipe.moveTo(fromX, fromY);
+        swipe.lineTo(toX, toY);
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(swipe, 0, durationMs))
+                .build();
+        if (!dispatchGesture(gesture, null, null)) {
+            Log.w(TAG, "The system refused a gesture");
+        }
+    }
+
+    private void removeIfAttached(View view) {
+        if (view != null && view.isAttachedToWindow()) {
+            getSystemService(WindowManager.class).removeView(view);
+        }
+    }
+
+    private static WindowManager.LayoutParams stripLayout(int width, int height, int gravity, String title) {
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                width,
+                height,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = gravity;
+        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        params.setFitInsetsTypes(0);
+        params.setTitle(title);
+        return params;
+    }
+}

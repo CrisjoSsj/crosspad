@@ -62,7 +62,7 @@ struct ClipboardTests {
     @Test("Text that came from the tablet is not sent back on the next crossing")
     func noEchoToTablet() {
         var sync = ClipboardSync()
-        #expect(sync.shouldApply(tabletText: "desde la tablet", macText: "otra cosa"))
+        #expect(sync.shouldApply(tabletText: "desde la tablet", macText: "otra cosa", tabletHasControl: true, now: 0))
         sync.didWriteMac(changeCount: 9)
         #expect(sync.textToSend(changeCount: 9, text: "desde la tablet", isConcealed: false) == nil)
     }
@@ -70,7 +70,45 @@ struct ClipboardTests {
     @Test("Tablet text equal to the Mac's, or empty, does not rewrite the Mac clipboard")
     func skipsSameText() {
         let sync = ClipboardSync()
-        #expect(!sync.shouldApply(tabletText: "igual", macText: "igual"))
-        #expect(!sync.shouldApply(tabletText: "", macText: "algo"))
+        #expect(!sync.shouldApply(tabletText: "igual", macText: "igual", tabletHasControl: true, now: 0))
+        #expect(!sync.shouldApply(tabletText: "", macText: "algo", tabletHasControl: true, now: 0))
+    }
+
+    @Test("Tablet text is ignored while the Mac has the cursor, so a tablet app cannot fill the Mac clipboard in the background")
+    func ignoresTabletTextWhileMacHasControl() {
+        let sync = ClipboardSync()
+        #expect(!sync.shouldApply(tabletText: "spam", macText: nil, tabletHasControl: false, now: 100))
+    }
+
+    @Test("Tablet text is applied while the tablet has the cursor")
+    func appliesWhileTabletHasControl() {
+        let sync = ClipboardSync()
+        #expect(sync.shouldApply(tabletText: "copiado", macText: nil, tabletHasControl: true, now: 50))
+    }
+
+    @Test("A copy made right before returning to the Mac is still applied within 2 seconds, not later")
+    func appliesOnlyJustAfterReturn() {
+        var sync = ClipboardSync()
+        sync.controlReturnedToMac(at: 100)
+        #expect(sync.shouldApply(tabletText: "copiado", macText: nil, tabletHasControl: false, now: 102))
+        #expect(!sync.shouldApply(tabletText: "copiado", macText: nil, tabletHasControl: false, now: 102.01))
+    }
+
+    @Test("A clipboard longer than scrcpy ever sends stops decoding before it is buffered")
+    func rejectsOversizedClipboard() {
+        var decoder = DeviceMessageDecoder()
+        // 262_140 bytes: one more than scrcpy's CLIPBOARD_TEXT_MAX_LENGTH.
+        #expect(throws: DeviceMessageDecoder.DecodeError.clipboardTooLong(262_140)) {
+            try decoder.feed([0, 0x00, 0x03, 0xFF, 0xFC])
+        }
+    }
+
+    @Test("A clipboard exactly at scrcpy's limit is accepted")
+    func acceptsClipboardAtLimit() throws {
+        var decoder = DeviceMessageDecoder()
+        let text = String(repeating: "a", count: 262_139)
+        #expect(try decoder.feed([0, 0x00, 0x03, 0xFF, 0xFB]).isEmpty)
+        let messages = try decoder.feed(Array(text.utf8))
+        #expect(messages == [.clipboard(text)])
     }
 }

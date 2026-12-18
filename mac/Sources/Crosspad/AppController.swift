@@ -248,6 +248,7 @@ final class AppController: InputTapDelegate {
     }
 
     private func endRemote() {
+        clipboard.controlReturnedToMac(at: ProcessInfo.processInfo.systemUptime)
         connection?.allowSleep(afterSeconds: Self.awakeAfterReturn)
         armTimer?.cancel()
         armTimer = nil
@@ -288,7 +289,12 @@ final class AppController: InputTapDelegate {
     /// What was copied on the tablet is ready to paste on the Mac.
     private func tabletCopied(_ text: String) {
         let pasteboard = NSPasteboard.general
-        guard clipboard.shouldApply(tabletText: text, macText: pasteboard.string(forType: .string)) else { return }
+        var tabletHasControl = false
+        if case .remote = bridge.state { tabletHasControl = true }
+        guard clipboard.shouldApply(
+            tabletText: text, macText: pasteboard.string(forType: .string),
+            tabletHasControl: tabletHasControl, now: ProcessInfo.processInfo.systemUptime)
+        else { return }
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         clipboard.didWriteMac(changeCount: pasteboard.changeCount)

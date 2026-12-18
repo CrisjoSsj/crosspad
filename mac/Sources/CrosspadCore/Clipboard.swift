@@ -1,3 +1,5 @@
+import Foundation
+
 /// Messages scrcpy-server 4.0 sends back on its control socket (`DeviceMessageWriter.java`).
 public enum DeviceMessage: Equatable, Sendable {
     case clipboard(String)
@@ -9,7 +11,12 @@ public enum DeviceMessage: Equatable, Sendable {
 public struct DeviceMessageDecoder: Sendable {
     public enum DecodeError: Error, Equatable {
         case unknownType(UInt8)
+        case clipboardTooLong(Int)
     }
+
+    /// scrcpy-server truncates clipboard text to this many bytes (`CLIPBOARD_TEXT_MAX_LENGTH`),
+    /// so a longer length means a broken or hostile peer; refusing it keeps the buffer bounded.
+    public static let maxClipboardBytes = (1 << 18) - 5
 
     private var buffer: [UInt8] = []
 
@@ -32,6 +39,7 @@ public struct DeviceMessageDecoder: Sendable {
         case 0:
             guard buffer.count >= 5 else { return nil }
             let length = Int(readUInt32(at: 1))
+            guard length <= Self.maxClipboardBytes else { throw DecodeError.clipboardTooLong(length) }
             guard buffer.count >= 5 + length else { return nil }
             return (.clipboard(String(decoding: buffer[5..<(5 + length)], as: UTF8.self)), 5 + length)
         case 1:
@@ -57,8 +65,12 @@ public struct DeviceMessageDecoder: Sendable {
 /// Decides what crosses between the Mac pasteboard and the tablet clipboard,
 /// so each copy crosses once and never bounces back.
 public struct ClipboardSync: Sendable {
+    /// A copy made on the tablet right before the pointer returns reaches the Mac a moment later.
+    public static let returnGrace: TimeInterval = 2
+
     /// The Mac pasteboard change already handled (sent to the tablet, or written from it).
     private var syncedChangeCount: Int?
+    private var returnedToMacAt: TimeInterval?
 
     public init() {}
 
@@ -70,8 +82,18 @@ public struct ClipboardSync: Sendable {
         return text
     }
 
-    public func shouldApply(tabletText: String, macText: String?) -> Bool {
-        !tabletText.isEmpty && tabletText != macText
+    /// Tablet text is taken only while the person is using the tablet, or just after coming back,
+    /// so an app on the tablet cannot write into the Mac pasteboard while the Mac is in use.
+    public func shouldApply(tabletText: String, macText: String?, tabletHasControl: Bool, now: TimeInterval) -> Bool {
+        guard !tabletText.isEmpty, tabletText != macText else { return false }
+        if tabletHasControl { return true }
+        guard let returnedToMacAt else { return false }
+        return now - returnedToMacAt <= Self.returnGrace
+    }
+
+    /// Call when the cursor comes back to the Mac; `time` is a monotonic clock (system uptime).
+    public mutating func controlReturnedToMac(at time: TimeInterval) {
+        returnedToMacAt = time
     }
 
     /// Call after writing tablet text into the Mac pasteboard.

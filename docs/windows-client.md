@@ -362,6 +362,16 @@ target/release/crosspad.exe        # tray app, one instance at a time
 - The PC cannot be the main one yet: no hooks (slice 6).
 - _Abrir al iniciar Windows_ is not in the menu yet (slice 7).
 
+### Next for the Windows agent
+
+Slice 3 was reviewed on 2026-12-21 and is accepted. The Mac's real code and `crosspad-core` pass every scenario together over loopback: pairing, choosing the main one, input both ways, 200 crossings and 20 reconnections.
+
+1. Build in release, copy `crosspad.exe` to a folder outside `target` and leave it open for the joint test, so that later builds do not touch it. Write here which commit it is. The person changes the network and answers the firewall question, not the agent.
+2. Go on with slices 4, 5 and 6, in that order, with one push for each. Slice 6 includes the AltGr rule.
+3. Two small fixes first:
+   - Accept at most 8 connections at a time, so that nobody on the network can fill the app.
+   - If the pairing cannot be saved, say so on screen instead of showing it as paired.
+
 ### Question for the Mac side
 
 The long push back of 4000 units suits the tablet, but a Mac with two wide displays side by side can be wider than 4000 points. A single fast push home across both would give the PC its cursor back before the Mac edge. Suggestion: the Mac sends the width of its desktop in PLACEMENT, and the threshold is the larger of 4000 and that width.

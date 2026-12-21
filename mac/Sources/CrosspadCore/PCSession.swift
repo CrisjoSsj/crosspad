@@ -24,8 +24,11 @@ public enum PCSessionInput: Equatable, Sendable {
     case incoming(PCMessage)
     case mainChanged(PCComputer)
     case mainChangePending(Bool)
+    case settling(Bool)
     case emergencyRelease
     case pointerMoved(dx: Int, buttonHeld: Bool)
+    /// Mac cursor is at the edge facing the PC and a move pushed further out.
+    case macCursorPushedOut(height: UInt16, buttonHeld: Bool)
     case tick
     case heardFromPC
 }
@@ -53,11 +56,12 @@ public struct PCSession: Sendable {
     public private(set) var state: PCSessionState
     public private(set) var main: PCComputer
     public var allowsPCControl: Bool
-    /// Mac edge that faces the PC; the long push home goes toward this edge.
+    /// Mac edge that faces the PC.
     public let returnEdge: TabletSide
 
     private var pendingMainChange = false
-    private var crossingHeight: UInt16 = 0
+    private var unsettled = false
+    private var lastHeight: UInt16 = 0
     private var enterSentAt: TimeInterval?
     private var heartbeat: LinkHeartbeat?
     private var escape: ReturnEscape
@@ -73,7 +77,7 @@ public struct PCSession: Sendable {
         self.main = main
         self.allowsPCControl = allowsPCControl
         self.returnEdge = returnEdge
-        escape = ReturnEscape(returnEdge: returnEdge)
+        escape = ReturnEscape(returnEdge: returnEdge.returnEdge)
     }
 
     public mutating func handle(_ input: PCSessionInput, now: TimeInterval) -> [PCSessionAction] {
@@ -102,6 +106,9 @@ public struct PCSession: Sendable {
         case .mainChangePending(let pending):
             pendingMainChange = pending
             return []
+        case .settling(let settling):
+            unsettled = settling
+            return []
         case .mainChanged(let computer):
             return changeMain(computer)
         case .availability(let value):
@@ -120,13 +127,15 @@ public struct PCSession: Sendable {
             return emergency()
         case .pointerMoved(let dx, let buttonHeld):
             return longPush(dx: dx, buttonHeld: buttonHeld)
+        case .macCursorPushedOut(let height, let buttonHeld):
+            return edgeReturn(height: height, buttonHeld: buttonHeld)
         }
     }
 
     private mutating func linksUp(now: TimeInterval) -> [PCSessionAction] {
         guard state == .offline else { return [] }
         heartbeat = LinkHeartbeat(now: now)
-        state = pcAcceptsCursor || main == .pc ? .idle : .paused
+        state = restState()
         return []
     }
 
@@ -150,9 +159,10 @@ public struct PCSession: Sendable {
     }
 
     private mutating func pushOut(height: UInt16, now: TimeInterval) -> [PCSessionAction] {
-        guard state == .idle, main == .mac, !pendingMainChange, pcAcceptsCursor else { return [] }
-        crossingHeight = height
+        guard state == .idle, main == .mac, !pendingMainChange, !unsettled, pcAcceptsCursor else { return [] }
+        lastHeight = height
         enterSentAt = now
+        escape.reset()
         state = .remote(entered: false)
         return [.captureMac, .send(.enter(edge: peerEdge, height: height))]
     }
@@ -166,15 +176,16 @@ public struct PCSession: Sendable {
 
     private mutating func receiveReturn(_ height: UInt16) -> [PCSessionAction] {
         guard case .remote(entered: true) = state else { return [] }
+        lastHeight = height
         state = .idle
         enterSentAt = nil
+        escape.reset()
         return [.releaseHeldInput, .releaseMac(height: height)]
     }
 
     private mutating func receiveEnter(edge: PCEdge, height: UInt16) -> [PCSessionAction] {
-        guard state == .idle, main == .pc, allowsPCControl, !pendingMainChange else { return [] }
-        crossingHeight = height
-        escape.reset()
+        guard state == .idle, main == .pc, allowsPCControl, !pendingMainChange, !unsettled else { return [] }
+        lastHeight = height
         state = .active
         return [.parkMacPointer(edge: edge, height: height), .send(.entered)]
     }
@@ -185,11 +196,12 @@ public struct PCSession: Sendable {
             message,
             main: main,
             macAllowsPCControl: allowsPCControl,
-            mainChangePending: pendingMainChange
+            mainChangePending: pendingMainChange,
+            unsettled: unsettled
         ) {
         case .endSession:
             var actions: [PCSessionAction] = [.endSession]
-            actions += leaveIfAway()
+            actions += leaveIfAway(sendMessages: false)
             state = .offline
             heartbeat = nil
             return actions
@@ -204,7 +216,7 @@ public struct PCSession: Sendable {
         switch message {
         case .leave:
             guard state == .active else { return [] }
-            state = .idle
+            state = restState()
             return [.releaseHeldInput, .releaseMac(height: nil)]
         case .move(let dx, let dy):
             guard state == .active else { return [] }
@@ -234,9 +246,8 @@ public struct PCSession: Sendable {
     }
 
     private mutating func receiveAvailability(_ value: UInt8) -> [PCSessionAction] {
-        let accepts = value == 1
-        pcAcceptsCursor = accepts
-        if accepts {
+        pcAcceptsCursor = value == 1
+        if pcAcceptsCursor {
             if state == .paused { state = .idle }
             return []
         }
@@ -245,36 +256,45 @@ public struct PCSession: Sendable {
             state = .paused
             return actions
         }
-        if state == .idle {
+        if state == .idle, main == .mac {
             state = .paused
         }
         return []
     }
 
     private mutating func changeMain(_ computer: PCComputer) -> [PCSessionAction] {
-        let actions = leaveIfAway()
+        let actions = leaveIfAway(sendMessages: true)
         main = computer
         pendingMainChange = false
-        if state != .offline, state != .off, state != .paused {
-            state = .idle
+        unsettled = false
+        if state != .offline, state != .off {
+            state = restState()
         }
         return actions
     }
 
     private mutating func emergency() -> [PCSessionAction] {
-        leaveIfAway()
+        leaveIfAway(sendMessages: true)
     }
 
+    /// Long push home is the main computer's way back when RETURN never arrives.
     private mutating func longPush(dx: Int, buttonHeld: Bool) -> [PCSessionAction] {
-        guard state == .active else { return [] }
+        guard case .remote = state else { return [] }
         guard escape.moved(dx: dx, buttonHeld: buttonHeld) else { return [] }
-        return leaveActive(sendReturn: true)
+        return leaveRemote(sendLeave: true)
+    }
+
+    private mutating func edgeReturn(height: UInt16, buttonHeld: Bool) -> [PCSessionAction] {
+        guard state == .active, !buttonHeld else { return [] }
+        lastHeight = height
+        return leaveActive(sendReturn: true, height: height)
     }
 
     private mutating func loseLink() -> [PCSessionAction] {
-        let actions = leaveIfAway()
+        let actions = leaveIfAway(sendMessages: false)
         heartbeat = nil
         pcAcceptsCursor = true
+        unsettled = false
         if state != .off {
             state = .offline
         }
@@ -283,7 +303,7 @@ public struct PCSession: Sendable {
 
     private mutating func turnOff() -> [PCSessionAction] {
         guard state != .off else { return [] }
-        var actions = leaveIfAway()
+        var actions = leaveIfAway(sendMessages: state != .offline)
         if state != .offline {
             actions.append(.send(.goodbyeFromMac))
         }
@@ -293,19 +313,20 @@ public struct PCSession: Sendable {
         return actions
     }
 
-    private mutating func leaveIfAway() -> [PCSessionAction] {
+    private mutating func leaveIfAway(sendMessages: Bool) -> [PCSessionAction] {
         if case .remote = state {
-            return leaveRemote(sendLeave: true)
+            return leaveRemote(sendLeave: sendMessages)
         }
         if state == .active {
-            return leaveActive(sendReturn: true)
+            return leaveActive(sendReturn: sendMessages, height: lastHeight)
         }
         return []
     }
 
     private mutating func leaveRemote(sendLeave: Bool) -> [PCSessionAction] {
-        state = .idle
+        state = restState()
         enterSentAt = nil
+        escape.reset()
         var actions: [PCSessionAction] = [.releaseHeldInput, .releaseMac(height: nil)]
         if sendLeave {
             actions.append(.send(.leave))
@@ -313,14 +334,21 @@ public struct PCSession: Sendable {
         return actions
     }
 
-    private mutating func leaveActive(sendReturn: Bool) -> [PCSessionAction] {
-        state = .idle
-        escape.reset()
-        var actions: [PCSessionAction] = [.releaseHeldInput, .releaseMac(height: nil)]
+    private mutating func leaveActive(sendReturn: Bool, height: UInt16) -> [PCSessionAction] {
+        state = restState()
+        var actions: [PCSessionAction] = [.releaseHeldInput, .releaseMac(height: sendReturn ? height : nil)]
         if sendReturn {
-            actions.append(.send(.returned(height: crossingHeight)))
+            actions.append(.send(.returned(height: height)))
         }
         return actions
+    }
+
+    /// After a change, pause only matters while the Mac is the main one and the PC is unavailable.
+    private func restState() -> PCSessionState {
+        if main == .mac, !pcAcceptsCursor {
+            return .paused
+        }
+        return .idle
     }
 
     /// The PC edge that faces the Mac is the opposite of the Mac edge that faces the PC.

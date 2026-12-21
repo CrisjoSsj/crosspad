@@ -100,6 +100,28 @@ struct PCPermissionTests {
         )
     }
 
+    @Test("Until settlement finishes, input is ignored and does not close the session")
+    func inputIgnoredUntilSettled() {
+        #expect(
+            PCPermission.decide(
+                .move(dx: 1, dy: 0),
+                main: .mac,
+                macAllowsPCControl: true,
+                mainChangePending: false,
+                unsettled: true
+            ) == .ignore
+        )
+        #expect(
+            PCPermission.decide(
+                .enter(edge: .left, height: 1),
+                main: .pc,
+                macAllowsPCControl: true,
+                mainChangePending: false,
+                unsettled: true
+            ) == .ignore
+        )
+    }
+
     @Test("MAIN, PONG, WELCOME, GOODBYE and pairing frames from the PC are accepted")
     func controlFramesAccepted() {
         #expect(PCPermission.decide(.pong, main: .mac, macAllowsPCControl: false, mainChangePending: false) == .accept)

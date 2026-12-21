@@ -97,7 +97,7 @@ struct PCMainTests {
             stored: PCMainChoice(change: 7, computer: .pc),
             allowsControlByPeer: true
         )
-        #expect(mac.afterWelcome(now: 0) == [.send(.main(change: 7, computer: .pc))])
+        #expect(mac.afterWelcome(now: 0) == [.send(.main(change: 7, computer: .pc)), .stopSendingInput])
         #expect(mac.isSettling)
     }
 
@@ -112,6 +112,9 @@ struct PCMainTests {
         let actions = mac.receive(.main(change: 5, computer: .pc), now: 0.1)
         #expect(mac.stored == PCMainChoice(change: 5, computer: .pc))
         #expect(actions.contains(.applied(PCMainChoice(change: 5, computer: .pc))))
+        #expect(actions.contains(.send(.mainOK(change: 5))))
+        #expect(mac.isSettling)
+        _ = mac.receive(.mainOK(change: 5), now: 0.2)
         #expect(!mac.isSettling)
     }
 
@@ -129,12 +132,18 @@ struct PCMainTests {
         )
         _ = mac.afterWelcome(now: 0)
         _ = pc.afterWelcome(now: 0)
-        _ = mac.receive(.main(change: 3, computer: .mac), now: 0.1)
-        _ = pc.receive(.main(change: 3, computer: .pc), now: 0.1)
+        let macAnswer = mac.receive(.main(change: 3, computer: .mac), now: 0.1)
+        let pcAnswer = pc.receive(.main(change: 3, computer: .pc), now: 0.1)
+        #expect(macAnswer.contains(.send(.mainOK(change: 3))))
+        #expect(pcAnswer.contains(.send(.mainOK(change: 3))))
+        _ = mac.receive(.mainOK(change: 3), now: 0.2)
+        _ = pc.receive(.mainOK(change: 3), now: 0.2)
         #expect(mac.main == .mac)
         #expect(pc.main == .mac)
         #expect(mac.stored.change == 3)
         #expect(pc.stored.change == 3)
+        #expect(!mac.isSettling)
+        #expect(!pc.isSettling)
     }
 
     @Test("If the winning PC choice is refused because consent was taken away, the Mac is the main one")
@@ -147,7 +156,32 @@ struct PCMainTests {
         _ = mac.afterWelcome(now: 0)
         let actions = mac.receive(.main(change: 4, computer: .pc), now: 0.1)
         #expect(mac.main == .mac)
+        #expect(mac.stored.change == 4)
         #expect(actions.contains(.send(.mainRefused(change: 4, reason: .needsPermission))))
+        _ = mac.receive(.mainOK(change: 4), now: 0.2)
+        #expect(mac.main == .mac)
+        #expect(!mac.isSettling)
+    }
+
+    @Test("Without the other settlement answer in 3 seconds the link is lost")
+    func settlementTimeoutLosesLink() {
+        var mac = PCMainControl(identity: .mac, allowsControlByPeer: true)
+        _ = mac.afterWelcome(now: 0)
+        #expect(mac.tick(now: 2.9).isEmpty)
+        #expect(mac.tick(now: 3) == [.linkLost])
+        #expect(mac.stored.computer == .mac)
+    }
+
+    @Test("At the maximum change number a new choice is refused locally")
+    func maxChangeNumberDoesNotWrap() {
+        var mac = PCMainControl(
+            identity: .mac,
+            stored: PCMainChoice(change: .max, computer: .mac),
+            allowsControlByPeer: true
+        )
+        #expect(mac.choose(.pc, now: 0).isEmpty)
+        #expect(mac.pending == nil)
+        #expect(mac.stored.change == .max)
     }
 
     @Test("Every crossing of MAIN messages, and a lost link at each step, ends with the same main computer")
@@ -252,15 +286,33 @@ private func explore(macStored: PCMainChoice, pcStored: PCMainChoice, consent: B
             if swapped.toPC.count >= 2 { swapped.toPC.swapAt(0, 1) }
             if swapped != world { stack.append(swapped) }
         }
-        if world.mac.pending != nil || world.pc.pending != nil {
+        if world.mac.pending != nil || world.pc.pending != nil || world.mac.isSettling || world.pc.isSettling {
             var timed = world
             timed.now += 3
             enqueue(&timed, fromMac: timed.mac.tick(now: timed.now))
             enqueue(&timed, fromPC: timed.pc.tick(now: timed.now))
-            if timed.mac.pending == nil && timed.pc.pending == nil && (world.mac.pending != nil || world.pc.pending != nil) {
+            if (timed.mac.pending == nil && timed.pc.pending == nil && !timed.mac.isSettling && !timed.pc.isSettling)
+                && (world.mac.pending != nil || world.pc.pending != nil || world.mac.isSettling || world.pc.isSettling)
+            {
+                timed.linkUp = false
+            }
+            if timed.mac.pending == nil && timed.pc.pending == nil && (world.mac.isSettling || world.pc.isSettling)
+                && timed.mac.main != timed.pc.main
+            {
                 timed.linkUp = false
             }
             stack.append(timed)
+        }
+        if world.mac.isSettling || world.pc.isSettling {
+            #expect(
+                PCPermission.decide(
+                    .move(dx: 1, dy: 0),
+                    main: world.mac.main,
+                    macAllowsPCControl: true,
+                    mainChangePending: false,
+                    unsettled: true
+                ) == .ignore
+            )
         }
         var dropped = world
         dropped.linkUp = false

@@ -10,9 +10,10 @@ public enum PCPermission {
         _ message: PCMessage,
         main: PCComputer,
         macAllowsPCControl: Bool,
-        mainChangePending: Bool
+        mainChangePending: Bool,
+        unsettled: Bool = false
     ) -> Decision {
-        if mainChangePending, isInput(message) || isAnswer(message) {
+        if (mainChangePending || unsettled), isInput(message) || isAnswer(message) {
             return .ignore
         }
         if isInput(message) {

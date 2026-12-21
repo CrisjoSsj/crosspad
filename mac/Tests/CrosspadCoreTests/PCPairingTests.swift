@@ -121,11 +121,20 @@ struct PCPairingTests {
         #expect(pairing.tokenToStore == nil)
     }
 
-    @Test("Waiting for the person to confirm the code does not use the PC answer timeout")
+    @Test("Waiting for the person to confirm the code does not use the 60 second PC answer timeout")
     func showingCodeDoesNotTimeoutAsSilence() {
         var pairing = afterReveal()
         #expect(pairing.tick(now: 70).isEmpty)
         #expect(pairing.state == .showingCode)
+    }
+
+    @Test("The whole pairing attempt ends after two minutes, including the code screen")
+    func wholeAttemptTimesOutAtTwoMinutes() {
+        var pairing = afterReveal()
+        #expect(pairing.tick(now: 119.9).isEmpty)
+        #expect(pairing.tick(now: 120) == [.failed(.timeout), .close])
+        #expect(pairing.tokenToStore == nil)
+        #expect(pairing.state == .failed(.timeout))
     }
 
     @Test("A message out of order ends the attempt")

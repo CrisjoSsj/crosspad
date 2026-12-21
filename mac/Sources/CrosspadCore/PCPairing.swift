@@ -4,6 +4,7 @@ import Foundation
 /// Mac side of pairing: commitment, six-digit code, both confirmations, then the token.
 public struct PCPairing: Sendable {
     public static let answerTimeout = 60.0
+    public static let attemptLimit = 120.0
 
     public enum Failure: Equatable, Sendable {
         case mismatch
@@ -45,6 +46,7 @@ public struct PCPairing: Sendable {
     private var receivedConfirm = false
     private var waitStarted: TimeInterval = 0
     private var waitingForPeer = false
+    private var attemptStarted: TimeInterval = 0
 
     public init(fingerprint: [UInt8], macNonce: [UInt8], token: [UInt8]) {
         self.fingerprint = fingerprint
@@ -72,6 +74,7 @@ public struct PCPairing: Sendable {
     public mutating func start(now: TimeInterval) -> [Action] {
         guard state == .idle else { return [] }
         state = .waitingForCommit
+        attemptStarted = now
         beginWait(now: now)
         return [.send(.hello(version: 1, mode: .pair))]
     }
@@ -142,6 +145,11 @@ public struct PCPairing: Sendable {
     }
 
     public mutating func tick(now: TimeInterval) -> [Action] {
+        guard state != .idle, state != .paired else { return [] }
+        if case .failed = state { return [] }
+        if now - attemptStarted >= Self.attemptLimit {
+            return fail(.timeout)
+        }
         guard waitingForPeer else { return [] }
         guard now - waitStarted >= Self.answerTimeout else { return [] }
         return fail(.timeout)

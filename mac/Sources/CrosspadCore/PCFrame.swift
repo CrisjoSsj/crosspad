@@ -296,6 +296,9 @@ public struct PCFrameDecoder: Sendable {
             return .paired
         case 0x80:
             try expect(length, 3, type: type)
+            guard payload[2] == 0 || payload[2] == 1 else {
+                throw DecodeError.invalidPayload(type: type)
+            }
             return .welcome(version: uint16(payload, at: 0), availability: payload[2])
         case 0x81:
             try expect(length, 0, type: type)
@@ -305,6 +308,9 @@ public struct PCFrameDecoder: Sendable {
             return .returned(height: uint16(payload, at: 0))
         case 0x83:
             try expect(length, 1, type: type)
+            guard payload[0] == 0 || payload[0] == 1 else {
+                throw DecodeError.invalidPayload(type: type)
+            }
             return .availability(payload[0])
         case 0x84:
             try expect(length, 0, type: type)

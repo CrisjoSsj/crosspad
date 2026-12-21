@@ -194,6 +194,34 @@ struct PCFrameTests {
         #expect(try decoder.feed([0x00]) == [.enter(edge: .right, height: 0x8000)])
     }
 
+    @Test("An availability other than 0 or 1 ends the connection")
+    func rejectsUnknownAvailability() {
+        var decoder = PCFrameDecoder()
+        #expect(throws: PCFrameDecoder.DecodeError.invalidPayload(type: 0x83)) {
+            try decoder.feed([0x83, 0x00, 0x01, 0x02])
+        }
+        var welcome = PCFrameDecoder()
+        #expect(throws: PCFrameDecoder.DecodeError.invalidPayload(type: 0x80)) {
+            try welcome.feed([0x80, 0x00, 0x03, 0x00, 0x01, 0x02])
+        }
+    }
+
+    @Test("HELLO with an unknown mode ends the connection")
+    func rejectsUnknownHelloMode() {
+        var decoder = PCFrameDecoder()
+        #expect(throws: PCFrameDecoder.DecodeError.invalidPayload(type: 0x01)) {
+            try decoder.feed([0x01, 0x00, 0x03, 0x00, 0x01, 0x02])
+        }
+    }
+
+    @Test("The reserved byte of KEYS is ignored")
+    func keysReservedByteIgnored() throws {
+        var decoder = PCFrameDecoder()
+        #expect(try decoder.feed([0x15, 0x00, 0x08, 0x02, 0xFF, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]) == [
+            .keys([0x02, 0xFF, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]),
+        ])
+    }
+
     @Test("Random and truncated bytes never trap the decoder")
     func randomAndTruncatedNeverTrap() throws {
         var generator = SplitMix64(seed: 0xC0FFEE)

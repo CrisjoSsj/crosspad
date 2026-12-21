@@ -33,8 +33,11 @@ public struct PCMainControl: Equatable, Sendable {
     public var main: PCComputer { stored.computer }
 
     private var pendingSince: TimeInterval?
-    private var sentSettlement = false
-    private var receivedSettlement = false
+    private var settlingSince: TimeInterval?
+    private var sentAnswer = false
+    private var receivedAnswer = false
+    private var sawRefuse = false
+    private var settlementNumber: UInt32 = 0
 
     public init(
         identity: PCComputer,
@@ -55,20 +58,23 @@ public struct PCMainControl: Equatable, Sendable {
         if computer != identity, let reason = refuseReason() {
             return [.refused(reason)]
         }
-        let next = stored.change &+ 1
+        guard stored.change < UInt32.max else { return [] }
+        let next = stored.change + 1
         pending = PCMainChoice(change: next, computer: computer)
         pendingSince = now
         return [.send(.main(change: next, computer: computer)), .stopSendingInput]
     }
 
     public mutating func afterWelcome(now: TimeInterval) -> [PCMainAction] {
-        _ = now
         pending = nil
         pendingSince = nil
         isSettling = true
-        sentSettlement = true
-        receivedSettlement = false
-        return [.send(.main(change: stored.change, computer: stored.computer))]
+        settlingSince = now
+        sentAnswer = false
+        receivedAnswer = false
+        sawRefuse = false
+        settlementNumber = stored.change
+        return [.send(.main(change: stored.change, computer: stored.computer)), .stopSendingInput]
     }
 
     public mutating func receive(_ message: PCMessage, now: TimeInterval) -> [PCMainAction] {
@@ -86,6 +92,10 @@ public struct PCMainControl: Equatable, Sendable {
     }
 
     public mutating func tick(now: TimeInterval) -> [PCMainAction] {
+        if isSettling, let settlingSince, now - settlingSince >= Self.answerLimit {
+            clearSettlement()
+            return [.linkLost]
+        }
         guard let pendingSince, pending != nil else { return [] }
         guard now - pendingSince >= Self.answerLimit else { return [] }
         pending = nil
@@ -96,9 +106,7 @@ public struct PCMainControl: Equatable, Sendable {
     public mutating func linkLost() -> [PCMainAction] {
         pending = nil
         pendingSince = nil
-        isSettling = false
-        sentSettlement = false
-        receivedSettlement = false
+        clearSettlement()
         return []
     }
 
@@ -164,31 +172,33 @@ public struct PCMainControl: Equatable, Sendable {
     }
 
     private mutating func settle(with incoming: PCMainChoice) -> [PCMainAction] {
-        receivedSettlement = true
         let winner = Self.winner(local: stored, peer: incoming)
-        var actions: [PCMainAction] = []
-        if wouldBeControlled(by: winner.computer), let reason = refuseReason() {
+        settlementNumber = winner.change
+        var actions: [PCMainAction] = [.stopSendingInput]
+        if identity == .mac, winner.computer == .pc, !allowsControlByPeer {
             let fallback = PCMainChoice(change: winner.change, computer: .mac)
-            actions.append(.send(.mainRefused(change: incoming.change, reason: reason)))
-            if stored != fallback {
-                let wasMain = stored.computer == identity
-                stored = fallback
-                actions.append(.applied(fallback))
-                if wasMain { actions.append(.sendAvailability) }
-            }
-        } else if stored != winner {
-            let wasMain = stored.computer == identity
-            stored = winner
-            actions.append(.applied(winner))
-            if wasMain, winner.computer != identity {
-                actions.append(.sendAvailability)
-            }
+            sawRefuse = true
+            actions.append(.send(.mainRefused(change: winner.change, reason: .needsPermission)))
+            actions += adopt(fallback)
+        } else if wouldBeControlled(by: winner.computer), desktopLocked {
+            sawRefuse = true
+            actions.append(.send(.mainRefused(change: winner.change, reason: .desktopLocked)))
+            actions += adopt(PCMainChoice(change: winner.change, computer: .mac))
+        } else {
+            actions.append(.send(.mainOK(change: winner.change)))
+            actions += adopt(winner)
         }
+        sentAnswer = true
         finishSettlementIfReady()
         return actions
     }
 
     private mutating func receiveOK(_ change: UInt32) -> [PCMainAction] {
+        if isSettling {
+            receivedAnswer = true
+            finishSettlementIfReady()
+            return []
+        }
         guard let pending, pending.change == change else { return [] }
         let wasMain = stored.computer == identity
         stored = pending
@@ -203,12 +213,10 @@ public struct PCMainControl: Equatable, Sendable {
 
     private mutating func receiveRefused(change: UInt32, reason: PCMainRefuseReason) -> [PCMainAction] {
         if isSettling {
-            let fallback = PCMainChoice(change: max(stored.change, change), computer: .mac)
-            var actions: [PCMainAction] = []
-            if stored != fallback {
-                stored = fallback
-                actions.append(.applied(fallback))
-            }
+            receivedAnswer = true
+            sawRefuse = true
+            settlementNumber = change
+            var actions = adopt(PCMainChoice(change: change, computer: .mac))
             finishSettlementIfReady()
             return actions
         }
@@ -217,25 +225,25 @@ public struct PCMainControl: Equatable, Sendable {
             pendingSince = nil
             return [.refused(reason)]
         }
-        // Settlement has no MAIN_OK: a refuse after the reports means the Mac stays main.
-        if reason != .olderChange, stored.computer != .mac {
-            let fallback = PCMainChoice(change: max(stored.change, change), computer: .mac)
-            stored = fallback
-            return [.applied(fallback)]
-        }
         return []
     }
 
     private mutating func apply(_ choice: PCMainChoice, replyOK: Bool) -> [PCMainAction] {
-        let wasMain = stored.computer == identity
-        stored = choice
-        pending = nil
-        pendingSince = nil
         var actions: [PCMainAction] = []
         if replyOK {
             actions.append(.send(.mainOK(change: choice.change)))
         }
-        actions.append(.applied(choice))
+        actions += adopt(choice)
+        pending = nil
+        pendingSince = nil
+        return actions
+    }
+
+    private mutating func adopt(_ choice: PCMainChoice) -> [PCMainAction] {
+        guard stored != choice else { return [] }
+        let wasMain = stored.computer == identity
+        stored = choice
+        var actions: [PCMainAction] = [.applied(choice)]
         if wasMain, choice.computer != identity {
             actions.append(.sendAvailability)
         }
@@ -253,9 +261,20 @@ public struct PCMainControl: Equatable, Sendable {
     }
 
     private mutating func finishSettlementIfReady() {
-        if sentSettlement, receivedSettlement {
-            isSettling = false
+        guard sentAnswer, receivedAnswer else { return }
+        if sawRefuse {
+            _ = adopt(PCMainChoice(change: settlementNumber, computer: .mac))
         }
+        isSettling = false
+        settlingSince = nil
+    }
+
+    private mutating func clearSettlement() {
+        isSettling = false
+        settlingSince = nil
+        sentAnswer = false
+        receivedAnswer = false
+        sawRefuse = false
     }
 
     static func winner(local: PCMainChoice, peer: PCMainChoice) -> PCMainChoice {

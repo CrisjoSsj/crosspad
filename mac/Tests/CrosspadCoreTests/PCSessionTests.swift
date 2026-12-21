@@ -151,15 +151,26 @@ struct PCSessionTests {
         #expect(session.state == .idle)
     }
 
-    @Test("Losing the link while remote gives the cursor back")
+    @Test("Losing the link while remote gives the cursor back and sends nothing")
     func linkLostWhileRemote() {
         var session = remoteEntered()
         #expect(session.handle(.linkLost, now: 0.3) == [
             .releaseHeldInput,
             .releaseMac(height: nil),
-            .send(.leave),
         ])
         #expect(session.state == .offline)
+    }
+
+    @Test("In remote, a long push towards home gives the Mac its cursor back and sends LEAVE")
+    func remoteLongPushLeaves() {
+        var session = remoteEntered()
+        #expect(session.handle(.pointerMoved(dx: -4000, buttonHeld: false), now: 0.3).isEmpty)
+        #expect(session.handle(.pointerMoved(dx: -1, buttonHeld: false), now: 0.4) == [
+            .releaseHeldInput,
+            .releaseMac(height: nil),
+            .send(.leave),
+        ])
+        #expect(session.state == .idle)
     }
 
     @Test("As the other computer, ENTER places the Mac pointer and answers ENTERED")
@@ -181,16 +192,24 @@ struct PCSessionTests {
         #expect(session.state != .active)
     }
 
-    @Test("A long push toward the return edge gives the Mac its cursor back and sends RETURN")
-    func longPushReturns() {
+    @Test("In active, pushing out through the edge that faces the PC sends RETURN with that height")
+    func activeEdgePushReturns() {
         var session = macBeingControlled()
-        #expect(session.handle(.pointerMoved(dx: 4000, buttonHeld: false), now: 0.2).isEmpty)
-        #expect(session.handle(.pointerMoved(dx: 1, buttonHeld: false), now: 0.3) == [
+        #expect(session.handle(.macCursorPushedOut(height: 0x2200, buttonHeld: true), now: 0.2).isEmpty)
+        #expect(session.state == .active)
+        #expect(session.handle(.macCursorPushedOut(height: 0x2200, buttonHeld: false), now: 0.3) == [
             .releaseHeldInput,
-            .releaseMac(height: nil),
-            .send(.returned(height: 0x4000)),
+            .releaseMac(height: 0x2200),
+            .send(.returned(height: 0x2200)),
         ])
         #expect(session.state == .idle)
+    }
+
+    @Test("ReturnEscape is not the way back while the Mac is being controlled")
+    func activeIgnoresLongPush() {
+        var session = macBeingControlled()
+        #expect(session.handle(.pointerMoved(dx: 4001, buttonHeld: false), now: 0.2).isEmpty)
+        #expect(session.state == .active)
     }
 
     @Test("LEAVE while the Mac is being controlled releases held input")
@@ -208,7 +227,7 @@ struct PCSessionTests {
         var session = macBeingControlled()
         #expect(session.handle(.emergencyRelease, now: 0.2) == [
             .releaseHeldInput,
-            .releaseMac(height: nil),
+            .releaseMac(height: 0x4000),
             .send(.returned(height: 0x4000)),
         ])
         #expect(session.state == .idle)
@@ -226,7 +245,7 @@ struct PCSessionTests {
         var session = macBeingControlled()
         #expect(session.handle(.mainChanged(.mac), now: 0.2) == [
             .releaseHeldInput,
-            .releaseMac(height: nil),
+            .releaseMac(height: 0x4000),
             .send(.returned(height: 0x4000)),
         ])
         #expect(session.main == .mac)
@@ -238,20 +257,50 @@ struct PCSessionTests {
         var session = macBeingControlled()
         let actions = session.handle(.turnedOff, now: 0.2)
         #expect(actions.contains(.releaseHeldInput))
-        #expect(actions.contains(.releaseMac(height: nil)))
+        #expect(actions.contains(.releaseMac(height: 0x4000)))
         #expect(actions.contains(.stopLink))
         #expect(session.state == .off)
     }
 
-    @Test("Losing the link while the Mac is being controlled releases input")
+    @Test("Losing the link while the Mac is being controlled releases input and sends nothing")
     func linkLostWhileActive() {
         var session = macBeingControlled()
         #expect(session.handle(.linkLost, now: 0.2) == [
             .releaseHeldInput,
             .releaseMac(height: nil),
-            .send(.returned(height: 0x4000)),
         ])
         #expect(session.state == .offline)
+    }
+
+    @Test("If the session was paused, making the PC the main one leaves idle so ENTER can arrive")
+    func changeMainFromPausedWhenPCBecomesMain() {
+        var session = PCSession(main: .mac, allowsPCControl: true, returnEdge: .right)
+        _ = session.handle(.linksUp, now: 0)
+        _ = session.handle(.availability(0), now: 0.2)
+        #expect(session.state == .paused)
+        #expect(session.handle(.mainChanged(.pc), now: 0.3).isEmpty)
+        #expect(session.state == .idle)
+        #expect(session.handle(.peerEnter(edge: .left, height: 0x1000), now: 0.4) == [
+            .parkMacPointer(edge: .left, height: 0x1000),
+            .send(.entered),
+        ])
+    }
+
+    @Test("If the PC is unavailable, making the Mac the main one stays paused")
+    func changeMainKeepsPausedWhenMacIsMainAndPCUnavailable() {
+        var session = connectedMacMain()
+        _ = session.handle(.availability(0), now: 0.2)
+        _ = session.handle(.mainChanged(.pc), now: 0.3)
+        #expect(session.handle(.mainChanged(.mac), now: 0.4).isEmpty)
+        #expect(session.state == .paused)
+    }
+
+    @Test("Until settlement finishes, ENTER from the PC is ignored")
+    func unsettledIgnoresEnter() {
+        var session = connectedPCMain()
+        _ = session.handle(.settling(true), now: 0.05)
+        #expect(session.handle(.incoming(.enter(edge: .left, height: 1)), now: 0.1).isEmpty)
+        #expect(session.state == .idle)
     }
 
     @Test("A pending change of main stops the Mac from sending ENTER")

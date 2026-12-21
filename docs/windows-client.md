@@ -6,7 +6,7 @@ This is the brief for the coding agent that builds the Windows app **on a Window
 
 1. Work on branch `feat/windows-client`, up to date with GitHub. It already contains everything in `main`. Before each slice, `git pull`: the Mac side may have cleared up something in this file.
 2. Read this file to the end before writing code. If something in it is wrong or cannot work on Windows, say so first.
-3. Do slice 1, the spike, show the person the answers, and wait for their go-ahead before slice 2.
+3. Slice 1, the spike, is done; its answers are at the end. **Slices 2 and 3 have the go-ahead, one after the other, without waiting in between.** Then stop: slice 3 ends with a joint test against the real Mac.
 4. After each slice: tests, a commit, the privacy search described under "Security rules", and a push of this branch only.
 
 ## Goal
@@ -102,11 +102,11 @@ Input, only from the main one to the other:
 
 Answers, only from the other to the main one:
 
-| Type   | Name         | Payload                                                                                         |
-| ------ | ------------ | ----------------------------------------------------------------------------------------------- |
-| `0x81` | ENTERED      | empty: the cursor is placed; from now on RETURN counts                                          |
-| `0x82` | RETURN       | height `u16`: the cursor was pushed back through the edge that faces the main one               |
-| `0x83` | AVAILABILITY | `u8`: 1 = accepts the cursor, 0 = switched off or locked. Sent by whichever is not the main one |
+| Type   | Name         | Payload                                                                                                            |
+| ------ | ------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `0x81` | ENTERED      | width `u16` of the receiver's whole desktop, in the units of MOVE: the cursor is placed; from now on RETURN counts |
+| `0x82` | RETURN       | height `u16`: the cursor was pushed back through the edge that faces the main one                                  |
+| `0x83` | AVAILABILITY | `u8`: 1 = accepts the cursor, 0 = switched off or locked. Sent by whichever is not the main one                    |
 
 Choosing the main one, in both directions:
 
@@ -163,6 +163,7 @@ Use these in `crosspad-core`; the Mac tests use the same ones.
 | SCROLL -120, 0                     | `140004ff880000`         |
 | KEYS, left Shift + A               | `1500080200040000000000` |
 | LEAVE                              | `110000`                 |
+| ENTERED, desktop 1920 wide         | `8100020780`             |
 | RETURN, height 0                   | `8200020000`             |
 | MAIN, change 7, the PC             | `3000050000000701`       |
 | MAIN_OK, change 7                  | `31000400000007`         |
@@ -193,6 +194,7 @@ Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 
 - The main one ignores RETURN until it receives ENTERED, so a late one from an earlier crossing does nothing.
 - While connected the Mac sends PING every second. The PC answers PONG and treats 3 seconds of silence as a lost link. The Mac does the same.
 - When Windows locks, sleeps or shows an administrator prompt, send RETURN if active, then AVAILABILITY 0. Send AVAILABILITY 1 when the desktop is back.
+- An administrator window in front is treated like a lock, because input does not reach it and the hooks go blind. When one gets the focus (`EVENT_SYSTEM_FOREGROUND` and the elevation of its process), leave `active` with RETURN or `remote` with LEAVE, then send AVAILABILITY 0; send AVAILABILITY 1 when another window has the focus. The status text says why: "Windows no deja controlar esta ventana de administrador".
 - Switching off in the tray sends RETURN if active, then GOODBYE, then closes.
 
 ## Receiving input: the Mac is the main one
@@ -213,10 +215,10 @@ Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 
 - **Moving:** send what Windows would have moved the cursor, after its own acceleration, and keep the real cursor still.
 - **Buttons and keys:** send whole states. Skip the repeats Windows generates; the receiver repeats by itself.
 - **Keys:** HID usages by physical position, from scan codes. In the default mode Ctrl becomes ⌘ and the Windows key becomes Control, so Ctrl+C copies on the Mac. The main one translates; the receiver applies the report as it comes.
-- **Long push back:** in `remote`, a push towards home longer than any screen (4000 units), without moving the other way, with no button held and with no RETURN, gives the cursor back and sends LEAVE.
+- **Long push back:** in `remote`, a push towards home longer than the other desktop (the larger of 4000 units and the width in ENTERED plus 1000), without moving the other way, with no button held and with no RETURN, gives the cursor back and sends LEAVE.
 - **Coming back:** at RETURN, put the cursor just inside the edge at that height.
 - **Known limit:** hooks see nothing while an administrator window has the focus. Check in the spike what happens if one appears in `remote`, and make sure the cursor comes back.
-- The tablet stays connected to the Mac. In version 1 the PC controls the Mac only; reaching the tablet through the Mac comes later.
+- **The tablet from the PC:** it stays connected to the Mac, and the Mac is the bridge. The PC's cursor crosses to the Mac, and at the Mac's edge beside the tablet the Mac passes the same input on to it. The PC does nothing special: for it the cursor is still on the Mac until RETURN. The width in ENTERED already includes the tablet.
 
 ## What the person sees
 
@@ -225,7 +227,7 @@ Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 
 - The status text says who is the main one and what to do: "La Mac es la principal", "Lleva el cursor al borde izquierdo para pasar a la Mac". If the Mac refuses because it needs permission: "Permite el control desde la Mac".
 - Pairing uses a native dialog with the code in large text and two buttons, _Coincide_ and _Cancelar_. It must work with the keyboard and with Narrator.
 - Starting with Windows uses the current user's `Run` key. Only one instance runs at a time.
-- Windows Firewall asks about the first connection. Explain it in the pairing dialog before it appears, ask only for private networks, and show a clear status when the PC cannot be reached. Never turn the firewall off or add rules silently.
+- Windows Firewall asks when the app first listens, and its question covers public and private networks together. The pairing dialog explains it before listening. If the current network is marked as public (`INetworkListManager`), the dialog says so, links to the Windows setting to mark it as private, and does not listen until it is. If a Block rule for the app exists because the person answered _Cancelar_, say it and link to the firewall's allowed apps. Never turn the firewall off or add rules silently.
 
 ## Security rules
 
@@ -261,7 +263,7 @@ These are goals, not results. Report the real numbers and how you took them.
 
 ## Not in version 1
 
-Clipboard, file drag, typing with the other computer's layout, several paired Macs, a signed installer, reaching the tablet from the PC, and changing the main one by itself when somebody touches a keyboard.
+Clipboard, file drag, typing with the other computer's layout, several paired Macs, a signed installer, and changing the main one by itself when somebody touches a keyboard.
 
 ## Done means
 
@@ -291,6 +293,32 @@ Measured on one Windows 11 laptop (build 26300), one built-in screen of 1920 × 
 ### Correction to this plan
 
 "Ask only for private networks" cannot be done with the Windows 11 prompt. Proposal for slice 3: the pairing dialog explains, before listening, that Windows will ask, and that the network must be marked as private in Windows Settings. If the current network is public (`INetworkListManager`), the dialog says so and links to the setting instead of listening. The app never adds firewall rules itself.
+
+### Answers from the Mac side
+
+- The firewall correction is accepted and is now part of "What the person sees".
+- An administrator window as a way back is accepted, from `active` and from `remote`. It is in "States on the PC".
+- The long push: accepted, for both directions, because the laptop can also have several screens. The width goes in ENTERED, sent by whichever receives the cursor, so it is always current.
+- **Go ahead with slices 2 and 3, one after the other.** Use the test vectors: the Mac's side is already written and tested against the same ones.
+- **Joint test at the end of slice 3.** Push, and leave under "Ready for the joint test" what the Mac side needs: the commit, how to start the app, what it shows, and what is known not to work. No computer names or addresses there; the person passes them on.
+
+### Joint tests
+
+Each one is done with the real devices, and the result is written here with the date. All of them on the same private Wi-Fi network.
+
+| # | Between | What must work |
+| --- | --- | --- |
+| 1 | Mac and laptop | The Mac finds the laptop by itself; both show the same code; paired; reconnects alone after closing either app, sleeping and changing address |
+| 2 | Mac main, laptop | Cross and return at the same height, move, click, drag, type, shortcuts, smooth scrolling |
+| 3 | Laptop main, Mac | The Mac asks for permission once; the same list as test 2 the other way round |
+| 4 | Mac main, both sides | Tablet on one side and laptop on the other, each reached from its own edge, never both at once |
+| 5 | Laptop main, tablet | Laptop to Mac to tablet and all the way back, typing and clicking on the tablet |
+| 6 | Every way back | With the cursor away: close the other app, turn off its Wi-Fi, lock it, sleep it, press Ctrl + Alt + Esc, push home. The cursor returns in 3 seconds or less and nothing stays pressed |
+| 7 | Cost | Memory and processor of both apps while idle and while moving; delay felt over Wi-Fi |
+
+### Ready for the joint test
+
+_To be filled in by the Windows agent._
 
 ### Question for the Mac side
 

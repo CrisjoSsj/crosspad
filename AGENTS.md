@@ -12,6 +12,7 @@ Guidance for coding agents working on Crosspad (Universal-Control-style mouse an
 | `android/src/app/crosspad/tablet/` | The tablet helper: accessibility service with the edge strips, USB accessory link, adb edge link, and `InputServer` (adb Wi-Fi mode only).                       |
 | `android/test/`                    | Plain-Java tests run on the JVM by `android/test.sh`.                                                                                                            |
 | `docs/ARCHITECTURE.md`             | States, transports, wire protocols and the reasons behind them. Read it before changing a protocol.                                                              |
+| `docs/windows-client.md`           | Build plan and network protocol for the Windows app (`windows/`, in Rust). Start here when working on Windows.                                                   |
 
 ## Commands
 

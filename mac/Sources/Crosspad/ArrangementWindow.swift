@@ -19,7 +19,7 @@ final class ArrangementSession {
 
     func apply(_ moved: DeviceArrangement) {
         arrangement = moved
-        if let stored = moved.devices.first(where: { $0.id == MacCrossing.tabletID }) {
+        for stored in moved.devices {
             onPlacementChange?(stored.id, stored.placement)
         }
     }

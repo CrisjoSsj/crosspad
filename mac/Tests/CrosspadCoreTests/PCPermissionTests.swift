@@ -34,7 +34,7 @@ struct PCPermissionTests {
     @Test("Answers from the PC are accepted only when the Mac is the main one")
     func answersOnlyWhenMacIsMain() {
         #expect(
-            PCPermission.decide(.entered, main: .mac, macAllowsPCControl: false, mainChangePending: false) == .accept
+            PCPermission.decide(.entered(width: 1920), main: .mac, macAllowsPCControl: false, mainChangePending: false) == .accept
         )
         #expect(
             PCPermission.decide(.returned(height: 1), main: .mac, macAllowsPCControl: false, mainChangePending: false)
@@ -45,7 +45,7 @@ struct PCPermissionTests {
                 == .accept
         )
         #expect(
-            PCPermission.decide(.entered, main: .pc, macAllowsPCControl: true, mainChangePending: false) == .endSession
+            PCPermission.decide(.entered(width: 1920), main: .pc, macAllowsPCControl: true, mainChangePending: false) == .endSession
         )
         #expect(
             PCPermission.decide(.returned(height: 1), main: .pc, macAllowsPCControl: true, mainChangePending: false)

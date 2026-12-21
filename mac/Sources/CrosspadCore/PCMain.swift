@@ -8,6 +8,18 @@ public struct PCMainChoice: Equatable, Sendable {
         self.change = change
         self.computer = computer
     }
+
+    /// A damaged preference must not trap. Anything that is not a real change and computer
+    /// falls back to the first choice: change 0, Mac.
+    public static func stored(change: Int, computer: Int) -> PCMainChoice {
+        guard let number = UInt32(exactly: change),
+              let raw = UInt8(exactly: computer),
+              let who = PCComputer(rawValue: raw)
+        else {
+            return PCMainChoice(change: 0, computer: .mac)
+        }
+        return PCMainChoice(change: number, computer: who)
+    }
 }
 
 public enum PCMainAction: Equatable, Sendable {
@@ -216,7 +228,7 @@ public struct PCMainControl: Equatable, Sendable {
             receivedAnswer = true
             sawRefuse = true
             settlementNumber = change
-            var actions = adopt(PCMainChoice(change: change, computer: .mac))
+            let actions = adopt(PCMainChoice(change: change, computer: .mac))
             finishSettlementIfReady()
             return actions
         }

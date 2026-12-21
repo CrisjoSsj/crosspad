@@ -23,15 +23,17 @@ public struct ArrangementDevice: Identifiable {
     public let name: String
     public let status: String
     public let isConnected: Bool
+    public let symbol: String
 
-    public init(id: String, name: String, status: String, isConnected: Bool) {
+    public init(
+        id: String, name: String, status: String, isConnected: Bool, symbol: String = "ipad.landscape"
+    ) {
         self.id = id
         self.name = name
         self.status = status
         self.isConnected = isConnected
+        self.symbol = symbol
     }
-
-    var symbol: String { "ipad.landscape" }
 }
 
 /// Lets the person place the tablet around the Mac's displays, the way macOS arranges displays.

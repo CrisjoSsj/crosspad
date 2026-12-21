@@ -69,6 +69,16 @@ public struct DeviceArrangement: Equatable, Sendable {
         return displays.filter { isBeside(device, $0) }
     }
 
+    /// The display a cursor coming from the device lands on: the one it shares most of its height with.
+    public func displayFacing(_ id: String) -> CGRect? {
+        guard let device = frame(of: id) else { return nil }
+        return displaysBeside(id).max { shared(device, $0) < shared(device, $1) }
+    }
+
+    private func shared(_ frame: CGRect, _ display: CGRect) -> Double {
+        min(frame.maxY, display.maxY) - max(frame.minY, display.minY)
+    }
+
     /// The arrangement after dropping a device with its centre at `center`.
     public func moving(_ id: String, toCenter center: CGPoint) -> DeviceArrangement {
         guard let index = devices.firstIndex(where: { $0.id == id }) else { return self }
@@ -115,8 +125,7 @@ public struct DeviceArrangement: Equatable, Sendable {
     /// Sharing at least a quarter of the shorter height, so brushing a display does not count.
     private func isBeside(_ device: ArrangedDevice, _ display: CGRect) -> Bool {
         let frame = frame(device)
-        let shared = min(frame.maxY, display.maxY) - max(frame.minY, display.minY)
-        return shared >= min(frame.height, display.height) / 4
+        return shared(frame, display) >= min(frame.height, display.height) / 4
     }
 
     private func distance(from height: Double, to device: ArrangedDevice) -> Double {

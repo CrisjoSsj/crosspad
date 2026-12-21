@@ -7,9 +7,12 @@ import IOKit.hid
 /// Applies moves, buttons, scroll and keyboard reports that arrive from another computer.
 /// Pure decisions live in CrosspadCore; this type only posts CGEvents.
 @MainActor
-final class MacInputInjector {
-    /// Called when the pointer is pushed out a free edge with no button held.
-    var onPushedOut: ((TabletSide, Double) -> Void)?
+final class MacInputInjector: MacInputApplying {
+    var onPushedOut: ((Double) -> Void)?
+    /// Whether leaving this edge leads to the computer whose input is applied here.
+    var leadsToSender: ((MacEdgeCrossing) -> Bool)?
+    /// The display that computer sits beside, where its cursor comes in.
+    var displayFacingSender: (() -> CGRect?)?
 
     private static let clickDistance = 5.0
 
@@ -45,6 +48,15 @@ final class MacInputInjector {
         remote.cursorCameHome(realPosition: CGEvent(source: nil)?.location ?? remote.position)
     }
 
+    func placeCursor(edge: PCEdge, height: Double) {
+        let displays = Self.displayBounds()
+        remote.displaysChanged(displays)
+        let point = MacEdge(displays: displays).returnPoint(
+            y: height, from: displayFacingSender?(), side: edge == .left ? .left : .right)
+        remote.cursorCameHome(realPosition: point)
+        postMouse(MacPointerMove(position: point, deltaX: 0, deltaY: 0, kind: .moved))
+    }
+
     func applyMove(dx: Int, dy: Int) {
         remote.displaysChanged(Self.displayBounds())
         let now = ProcessInfo.processInfo.systemUptime
@@ -55,8 +67,8 @@ final class MacInputInjector {
         let outcome = remote.applyMove(
             dx: dx, dy: dy, buttons: held.buttons, now: now, realPosition: real)
         postMouse(outcome.move)
-        if let exit = outcome.exit {
-            onPushedOut?(exit.side, exit.y)
+        if let exit = outcome.exit, leadsToSender?(exit) == true {
+            onPushedOut?(exit.y)
         }
     }
 

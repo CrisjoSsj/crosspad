@@ -26,8 +26,9 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     private var cursorOwner = CursorOwner()
     private var devices: [String: any SharedDevice] = [:]
     private let tablet: TabletDevice
-    /// Input that arrives from another computer. The PC link will feed it later.
+    /// Input that arrives from another computer.
     private let injector: MacInputInjector
+    private let laptop: PCController
     private var tapInstalled = false
 
     var macHasCursor: Bool { cursorOwner.holder == nil && preferences.isEnabled }
@@ -37,6 +38,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         macEdge = MacEdge(displays: displays)
         tablet = TabletDevice(adb: adb, preferences: preferences)
         injector = MacInputInjector(isISO: KBGetLayoutType(Int16(LMGetKbdType())) == kKeyboardISO)
+        laptop = PCController(preferences: preferences, input: injector)
         arrangement = DeviceArrangement(displays: displays, devices: [tablet.arrangedDevice])
         arrangeSession = ArrangementSession(arrangement: arrangement)
         arrangeWindow = ArrangementWindowController(session: arrangeSession)
@@ -46,6 +48,20 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
             linkMode: preferences.linkMode)
         tablet.attach(host: self)
         devices[tablet.id] = tablet
+        laptop.device.attach(host: self)
+        laptop.onArrange = { [weak self] in self?.openArrangeWindow() }
+        laptop.onPresenceChange = { [weak self] in self?.laptopPresenceChanged() }
+        status.setPCItems(laptop.menu.items)
+        injector.leadsToSender = { [weak self] crossing in
+            guard let self else { return false }
+            return MacCrossing.deviceID(
+                arrangement: arrangement, crossing: crossing, buttonHeld: false) == laptop.device.id
+        }
+        injector.displayFacingSender = { [weak self] in
+            guard let self else { return nil }
+            return arrangement.displayFacing(laptop.device.id)
+        }
+        laptopPresenceChanged()
         tap.delegate = self
         tap.speed = preferences.pointerSpeed
         status.onSharingChange = { [weak self] enabled in
@@ -96,13 +112,12 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.injector.releaseAll() }
+            MainActor.assumeIsolated {
+                self?.laptop.device.emergencyRelease()
+                self?.injector.releaseAll()
+            }
         }
-        DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.injector.releaseAll() }
-        }
+        watchLock()
         installTap(prompt: true)
         tablet.startCableWatch()
     }
@@ -118,11 +133,6 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
             device.shutdown()
         }
         sharingNotifications.publishOff()
-    }
-
-    /// The other computer's link dropped: nothing it held may stay pressed on this Mac.
-    func incomingLinkLost() {
-        injector.releaseAll()
     }
 
     // MARK: SharedDeviceHost
@@ -157,11 +167,36 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         status.show(text)
     }
 
-    func stopForwarding() {
+    func stopForwarding(_ device: any SharedDevice) {
+        guard cursorOwner.holder == device.id else { return }
         tap.forwarding = false
     }
 
+    func bringCursorHome() {
+        holder?.emergencyRelease()
+    }
+
     // MARK: Startup
+
+    /// While the Mac is locked, or shows another person's session, nobody may control it from outside.
+    private func watchLock() {
+        let distributed = DistributedNotificationCenter.default()
+        let workspace = NSWorkspace.shared.notificationCenter
+        let changes: [(NotificationCenter, Notification.Name, Bool)] = [
+            (distributed, Notification.Name("com.apple.screenIsLocked"), true),
+            (distributed, Notification.Name("com.apple.screenIsUnlocked"), false),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification, true),
+            (workspace, NSWorkspace.sessionDidBecomeActiveNotification, false),
+        ]
+        for (center, name, locked) in changes {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.laptop.device.setMacLocked(locked)
+                    if locked { self?.injector.releaseAll() }
+                }
+            }
+        }
+    }
 
     private func installTap(prompt: Bool) {
         let options = ["AXTrustedCheckOptionPrompt": prompt] as CFDictionary
@@ -176,6 +211,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         Log.app.notice("Event tap installed")
         tapInstalled = true
         tablet.start()
+        laptop.device.startIfNeeded()
         refreshStatus()
     }
 
@@ -194,6 +230,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         if !enabled {
             injector.releaseAll()
         }
+        laptop.refreshMenu()
         refreshArrangeWindow()
         refreshStatus()
     }
@@ -221,7 +258,22 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     private func rebuildArrangement() {
         arrangement = DeviceArrangement(
             displays: AppController.displayBounds(),
-            devices: devices.values.map(\.arrangedDevice))
+            devices: arrangedDevices())
+    }
+
+    private var shownDevices: [any SharedDevice] {
+        laptop.device.isPaired ? [tablet, laptop.device] : [tablet]
+    }
+
+    private func laptopPresenceChanged() {
+        devices[laptop.device.id] = laptop.device.isPaired ? laptop.device : nil
+        rebuildArrangement()
+        refreshArrangeWindow()
+        refreshStatus()
+    }
+
+    private func arrangedDevices() -> [ArrangedDevice] {
+        shownDevices.map(\.arrangedDevice)
     }
 
     private func refreshArrangeWindow() {
@@ -229,13 +281,14 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         let frames = displays.map(\.frame)
         let current = frames.isEmpty ? [MacDisplaySnapshot.mainDisplay()] : frames
         arrangement = DeviceArrangement(
-            displays: current, devices: devices.values.map(\.arrangedDevice))
+            displays: current, devices: arrangedDevices())
         arrangeSession.displays = displays.isEmpty
             ? [ArrangementDisplay(
                 id: 0, name: "Pantalla", frame: MacDisplaySnapshot.mainDisplay(), isMain: true, wallpaper: nil)]
             : displays
         arrangeSession.arrangement = arrangement
-        arrangeSession.devices = devices.values.map(\.arrangementRow)
+        arrangeSession.devices = shownDevices.map(\.arrangementRow)
+        laptop.device.setDesktop(displays: current, devicesBeyond: [arrangement.frame(of: tablet.id)].compactMap(\.self))
     }
 
     private func bringCursorHome(from device: any SharedDevice, height: Double?) {
@@ -274,6 +327,10 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         holder?.receiveMouse(dx: dx, dy: dy, wheel: wheel, pan: pan, buttons: buttons)
     }
 
+    func tapForwardPixelScroll(vertical: Double, horizontal: Double) {
+        holder?.receivePixelScroll(vertical: vertical, horizontal: horizontal)
+    }
+
     func tapForwardKeyboard(_ report: [UInt8]) {
         holder?.receiveKeyboard(report)
     }
@@ -304,6 +361,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
 
     func tapEmergencyRelease() {
         holder?.emergencyRelease()
+        laptop.device.emergencyRelease()
     }
 
     func tapWasDisabledBySystem() {

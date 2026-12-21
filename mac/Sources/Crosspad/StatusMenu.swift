@@ -19,6 +19,8 @@ final class StatusMenu: NSObject {
     private var roleItems: [CommandRole: NSMenuItem] = [:]
     private var smoothnessItems: [WifiSmoothness: NSMenuItem] = [:]
     private var linkModeItems: [TabletLinkMode: NSMenuItem] = [:]
+    private var menu: NSMenu?
+    private var pcItems: [NSMenuItem] = []
 
     init(speed: PointerSpeed, commandRole: CommandRole, smoothness: WifiSmoothness, enabled: Bool,
          linkMode: TabletLinkMode) {
@@ -33,6 +35,7 @@ final class StatusMenu: NSObject {
         let arrangeItem = NSMenuItem(title: "Ordenar equipos…", action: #selector(openArrange(_:)), keyEquivalent: "")
         arrangeItem.target = self
         menu.addItem(arrangeItem)
+        self.menu = menu
         menu.addItem(submenu(title: "Conexión con la tablet", items: TabletLinkMode.allCases.map { mode in
             let entry = NSMenuItem(title: Self.title(for: mode), action: #selector(chooseLinkMode(_:)), keyEquivalent: "")
             entry.representedObject = mode.rawValue
@@ -67,6 +70,17 @@ final class StatusMenu: NSObject {
         mark(role: commandRole)
         mark(smoothness: smoothness)
         mark(linkMode: linkMode)
+    }
+
+    /// Laptop lines live in `PCMenu`. This only puts them under Ordenar equipos.
+    func setPCItems(_ items: [NSMenuItem]) {
+        guard let menu else { return }
+        for item in pcItems { menu.removeItem(item) }
+        pcItems = items
+        let index = menu.indexOfItem(withTitle: "Ordenar equipos…")
+        for (offset, item) in items.enumerated() {
+            menu.insertItem(item, at: index + 1 + offset)
+        }
     }
 
     func show(_ text: String) {

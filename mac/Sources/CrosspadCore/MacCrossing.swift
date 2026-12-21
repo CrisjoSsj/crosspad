@@ -3,6 +3,7 @@ import CoreGraphics
 /// Whether a free edge push should take the pointer to a device, and which one.
 public enum MacCrossing {
     public static let tabletID = "tablet"
+    public static let pcID = "pc"
 
     /// Nil when a mouse button is held, or when no device sits on that side.
     public static func deviceID(

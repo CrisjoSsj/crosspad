@@ -4,10 +4,17 @@ public struct ReturnEscape: Sendable {
     public static let parkingDistance = 4000
 
     public let returnEdge: TabletSide
+    public let distance: Int
     private var toward = 0
 
-    public init(returnEdge: TabletSide) {
+    public init(returnEdge: TabletSide, distance: Int = parkingDistance) {
         self.returnEdge = returnEdge
+        self.distance = distance
+    }
+
+    /// The larger of 4000 and the other desktop width plus 1000, in MOVE units.
+    public static func distance(forDesktopWidth width: UInt16) -> Int {
+        max(parkingDistance, Int(width) + 1000)
     }
 
     public mutating func reset() {
@@ -20,7 +27,7 @@ public struct ReturnEscape: Sendable {
             toward = 0
             return false
         }
-        guard dx != 0 else { return toward > Self.parkingDistance }
+        guard dx != 0 else { return toward > distance }
         let pushingTowardReturn = switch returnEdge {
         case .left: dx < 0
         case .right: dx > 0
@@ -30,6 +37,6 @@ public struct ReturnEscape: Sendable {
             return false
         }
         toward += abs(dx)
-        return toward > Self.parkingDistance
+        return toward > distance
     }
 }

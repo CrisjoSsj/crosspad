@@ -131,6 +131,21 @@ struct DeviceArrangementTests {
         #expect(small.placement(of: "tablet")?.centerY == 300)
     }
 
+    @Test("A cursor coming from a device lands on the display it shares most height with")
+    func displayFacingTheDevice() {
+        let external = CGRect(x: 0, y: -1080, width: 1920, height: 1080)
+        let laptop = CGRect(x: 200, y: 0, width: 1470, height: 956)
+        func facing(_ centerY: Double) -> CGRect? {
+            DeviceArrangement(displays: [external, laptop], devices: [
+                ArrangedDevice(id: "pc", size: CGSize(width: 1440, height: 900), placement: .init(side: .right, centerY: centerY)),
+            ]).displayFacing("pc")
+        }
+        #expect(facing(478) == laptop)
+        #expect(facing(-540) == external)
+        #expect(facing(-100) == external)
+        #expect(facing(100) == laptop)
+    }
+
     @Test("The default placement is the right of the main display, centred")
     func defaultPlacement() {
         #expect(DevicePlacement.standard(on: builtIn) == DevicePlacement(side: .right, centerY: 1558))

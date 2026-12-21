@@ -13,6 +13,13 @@ public struct MacPointerMove: Equatable, Sendable {
     public var deltaX: Int
     public var deltaY: Int
     public var kind: MacPointerKind
+
+    public init(position: CGPoint, deltaX: Int, deltaY: Int, kind: MacPointerKind) {
+        self.position = position
+        self.deltaX = deltaX
+        self.deltaY = deltaY
+        self.kind = kind
+    }
 }
 
 /// Pointer position kept inside a real display. Deltas stay as requested so a frozen cursor still moves the remote side.

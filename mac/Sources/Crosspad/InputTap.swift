@@ -7,6 +7,7 @@ import CrosspadCore
 protocol InputTapDelegate: AnyObject {
     func tapSawMacMotion(location: CGPoint, deltaX: Double)
     func tapForwardMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons)
+    func tapForwardPixelScroll(vertical: Double, horizontal: Double)
     func tapForwardKeyboard(_ report: [UInt8])
     func tapForwardKeyPress(_ usage: UInt8, modifiers: MacModifiers)
     func tapForwardKeyRelease(_ usage: UInt8, modifiers: MacModifiers)
@@ -120,6 +121,10 @@ final class InputTap {
             if Self.isMotion(type) {
                 delegate?.tapSawMacMotion(location: event.location, deltaX: Double(event.deltaX))
             }
+            // Another computer may be controlling this Mac: the shortcut sends it home too.
+            if type == .keyDown, Self.isEmergency(event) {
+                delegate?.tapEmergencyRelease()
+            }
             return false
         }
         switch type {
@@ -137,7 +142,7 @@ final class InputTap {
         case .scrollWheel:
             scroll(event)
         case .keyDown:
-            if event.keyCode == Self.escapeKeyCode, event.flags.contains([.maskControl, .maskAlternate]) {
+            if Self.isEmergency(event) {
                 delegate?.tapEmergencyRelease()
             } else {
                 keyDown(event)
@@ -242,6 +247,9 @@ final class InputTap {
         let vertical: Int
         let horizontal: Int
         if event.scrollIsContinuous {
+            // The PC turns pixels into 1/120 of a notch; the tablet still gets whole ticks below.
+            delegate?.tapForwardPixelScroll(
+                vertical: event.scrollPoints.vertical, horizontal: event.scrollPoints.horizontal)
             scrollRemainder.vertical += event.scrollPoints.vertical
             scrollRemainder.horizontal += event.scrollPoints.horizontal
             vertical = Int(scrollRemainder.vertical / Self.pointsPerWheelTick)
@@ -251,6 +259,9 @@ final class InputTap {
         } else {
             vertical = event.scrollLines.vertical
             horizontal = event.scrollLines.horizontal
+            delegate?.tapForwardPixelScroll(
+                vertical: PCScroll.pixels(forWheelLines: vertical),
+                horizontal: PCScroll.pixels(forWheelLines: horizontal))
         }
         guard vertical != 0 || horizontal != 0 else { return }
         // macOS reports leftward content motion as positive; HID pan is positive to the right.
@@ -269,6 +280,10 @@ final class InputTap {
         if flags.contains(.maskCommand) { modifiers.insert(.command) }
         if flags.contains(.maskSecondaryFn) { modifiers.insert(.function) }
         return modifiers
+    }
+
+    private static func isEmergency(_ event: TapEvent) -> Bool {
+        event.keyCode == escapeKeyCode && event.flags.contains([.maskControl, .maskAlternate])
     }
 
     private static func isMotion(_ type: CGEventType) -> Bool {

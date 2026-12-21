@@ -22,7 +22,6 @@ final class TabletDevice: SharedDevice {
     /// Counts a silent push toward the return edge when the strip does not answer.
     private var returnEscape: ReturnEscape?
     /// Last menu line this device asked for, including searching and reconnecting.
-    private var lastStatus: String?
     private var problemText: String?
     private var waitingText: String?
     /// Height of the last crossing, passed back when the Mac captures the cursor.
@@ -50,7 +49,6 @@ final class TabletDevice: SharedDevice {
             isConnected: connected && bridge.state != .off && !paused)
     }
 
-    var statusText: String? { lastStatus }
 
     var typesText: Bool { connector.connection?.typesText ?? true }
     var usesTouchpadScroll: Bool { connector.connection?.supportsTouchpad ?? false }
@@ -146,10 +144,6 @@ final class TabletDevice: SharedDevice {
         [keyboard.setModifiers(modifiers)]
     }
 
-    func releaseKeyboard() -> [[UInt8]] {
-        [keyboard.releaseAll()]
-    }
-
     func setSmoothness(_ smoothness: WifiSmoothness) {
         connector.connection?.setSmoothness(smoothness)
     }
@@ -208,10 +202,6 @@ final class TabletDevice: SharedDevice {
         connector.connection?.send(command)
     }
 
-    func releaseCursor(at height: Double?) {
-        handle(.emergencyRelease)
-    }
-
     func emergencyRelease() {
         handle(.emergencyRelease)
     }
@@ -249,8 +239,7 @@ final class TabletDevice: SharedDevice {
 
     private func connect() {
         guard bridge.state != .off, !connector.connecting, connector.connection == nil else { return }
-        lastStatus = "Buscando la tablet…"
-        waitingText = lastStatus
+        waitingText = "Buscando la tablet…"
         problemText = nil
         host?.deviceStatusChanged(self)
         connector.connect()
@@ -280,7 +269,6 @@ final class TabletDevice: SharedDevice {
     private func connectFailed(_ error: Error, attempt: Int) {
         Log.app.error("Connection failed: \(String(describing: error), privacy: .public)")
         let text = Self.statusText(for: error, mode: preferences.linkMode)
-        lastStatus = text
         problemText = text
         waitingText = nil
         host?.deviceStatusChanged(self)
@@ -290,8 +278,7 @@ final class TabletDevice: SharedDevice {
     private func linkLost(_ reason: String, attempt: Int) {
         guard attempt == connector.generation else { return }
         handle(.linkLost)
-        lastStatus = "Sin conexión con la tablet. Reintentando…"
-        waitingText = lastStatus
+        waitingText = "Sin conexión con la tablet. Reintentando…"
         problemText = nil
         host?.deviceStatusChanged(self)
         host?.deviceDidChange(self)
@@ -341,12 +328,12 @@ final class TabletDevice: SharedDevice {
         case .parkTabletPointer:
             connector.connection?.parkPointer(at: placement.side.returnEdge)
         case let .releaseMac(y):
-            host?.stopForwarding()
+            host?.stopForwarding(self)
             endRemote()
             host?.deviceGaveCursorBack(self, at: y)
             connector.moveToCableIfIdle()
         case .releaseMacInPlace:
-            host?.stopForwarding()
+            host?.stopForwarding(self)
             endRemote()
             host?.deviceGaveCursorBack(self, at: nil)
             connector.moveToCableIfIdle()
@@ -374,24 +361,13 @@ final class TabletDevice: SharedDevice {
 
     private func showState() {
         switch bridge.state {
-        case .off:
-            lastStatus = "Desactivado"
+        case .off, .local, .remote:
             problemText = nil
             waitingText = nil
         case .offline:
             break
-        case .local:
-            let edge = placement.side == .right ? "derecho" : "izquierdo"
-            lastStatus = "Listo: lleva el cursor al borde \(edge)"
-            problemText = nil
-            waitingText = nil
         case .paused:
-            lastStatus = bridge.tabletAvailability.pauseStatus
-            problemText = lastStatus
-            waitingText = nil
-        case .remote:
-            lastStatus = "Usando la tablet · Control+Opción+Esc para volver"
-            problemText = nil
+            problemText = bridge.tabletAvailability.pauseStatus
             waitingText = nil
         }
         host?.deviceStatusChanged(self)

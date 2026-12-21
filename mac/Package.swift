@@ -15,5 +15,6 @@ let package = Package(
         // macOS and adb wiring: event tap, cursor control, scrcpy-server and helper sockets.
         .executableTarget(name: "Crosspad", dependencies: ["CrosspadCore", "CrosspadArrange"]),
         .testTarget(name: "CrosspadCoreTests", dependencies: ["CrosspadCore"]),
+        .testTarget(name: "CrosspadTests", dependencies: ["Crosspad", "CrosspadCore"]),
     ]
 )

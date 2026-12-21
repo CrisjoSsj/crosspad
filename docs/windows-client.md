@@ -4,7 +4,7 @@ This is the brief for the coding agent that builds the Windows app **on a Window
 
 ## Start here
 
-1. Work on branch `feat/windows-client`, up to date with GitHub. It already contains everything in `main`.
+1. Work on branch `feat/windows-client`, up to date with GitHub. It already contains everything in `main`. Before each slice, `git pull`: the Mac side may have cleared up something in this file.
 2. Read this file to the end before writing code. If something in it is wrong or cannot work on Windows, say so first.
 3. Do slice 1, the spike, show the person the answers, and wait for their go-ahead before slice 2.
 4. After each slice: tests, a commit, the privacy search described under "Security rules", and a push of this branch only.
@@ -61,7 +61,7 @@ windows/
 
 ### Frames
 
-Every message is `type (u8)`, `length (u16)`, `payload`. Integers are big-endian. A payload over 4096 bytes, an unknown type, or a wrong length for its type ends the connection.
+Every message is `type (u8)`, `length (u16)`, `payload`. Integers are big-endian. A payload over 4096 bytes, an unknown type, a wrong length for its type, or a field with a value this document does not define (mode, edge, main, reason, availability) ends the connection. The second byte of a KEYS report is reserved: send 0 and ignore it.
 
 The two computers are called by their job: the **main** one sends input, the **other** one receives it. Who listens and who connects does not change with the job: the PC always listens.
 
@@ -126,10 +126,15 @@ BUTTONS and KEYS carry the whole state instead of changes. The receiver compares
 2. The app that was used adds one to the change number and sends MAIN. It stores the choice only when MAIN_OK arrives; until then neither side sends input.
 3. The receiver checks consent and the number. It stops being active, stores the change and answers MAIN_OK, or answers MAIN_REFUSED and nothing changes. The person sees why in the app where they asked.
 4. Without an answer in 3 seconds the link is treated as lost and the earlier choice stays.
-5. After WELCOME both send MAIN with the last change they know. The higher number wins; with equal numbers and different answers, the Mac is the main one. The first time, it is the Mac. If the answer that wins is refused, because consent was taken away meanwhile, the Mac is the main one.
+5. After WELCOME the two settle who is the main one, before any input:
+   - Both send MAIN with the choice they have stored. The first time that is change 0 with the Mac.
+   - On receiving the other's MAIN, each works out the winner: the higher number; with equal numbers and different answers, the Mac.
+   - If the winner is the PC and the Mac has not allowed it, the Mac answers MAIN_REFUSED with the winning number and reason 1. In every other case the answer is MAIN_OK with the winning number.
+   - A computer is settled when it has sent its answer and received the other's. If either answer was MAIN_REFUSED, the Mac is the main one with that number. Both store the result.
+   - Until then nobody sends input, and input received is ignored. Without the other's answer in 3 seconds the link is treated as lost.
 6. Whoever stops being the main one sends its AVAILABILITY after the change.
 
-If MAIN_OK is lost, the receiver has the higher number and step 5 settles it at the next connection. A refused or lost change must leave both computers with the same main one. Test every order in which the two messages can cross.
+The change number never wraps: at the highest value a change is refused where it was asked for. If MAIN_OK is lost, the receiver has the higher number and step 5 settles it at the next connection. A refused or lost change must leave both computers with the same main one. Test every order in which the two messages can cross.
 
 ### Pairing
 
@@ -142,7 +147,7 @@ Pairing is accepted only for two minutes after the person chooses _Emparejar una
 5. Both screens show the code. The person confirms on both that it is the same. Each side sends its PAIR_CONFIRM.
 6. After sending and receiving a confirmation, the Mac sends PAIR_TOKEN. The PC stores `SHA256(token)`, answers PAIRED and closes the pairing window. The Mac stores the token and the fingerprint in the Keychain.
 
-The order matters: the PC commits before it sees the Mac's nonce, so somebody in the middle cannot search for a matching code. Never accept PAIR_NONCE before sending the commitment, or a second PAIR_NONCE in one attempt. Cancelling, a mismatch or 60 seconds without an answer ends the attempt with nothing stored. Version 1 keeps one paired Mac; a completed new pairing replaces it.
+The order matters: the PC commits before it sees the Mac's nonce, so somebody in the middle cannot search for a matching code. Never accept PAIR_NONCE before sending the commitment, or a second PAIR_NONCE in one attempt. Each answer the other computer owes has 60 seconds, and the whole attempt has two minutes, including the time the person takes to compare the code. Cancelling, a mismatch, a message out of order or either limit ends the attempt with nothing stored on both sides. Version 1 keeps one paired Mac; a completed new pairing replaces it.
 
 Later connections use HELLO, mode 1. Compare `SHA256(token)` in constant time, answer WELCOME, or close after one second when it is wrong. Before WELCOME, any message other than the handshake closes the connection. Allow one authenticated connection; a newer authenticated one replaces it.
 
@@ -208,6 +213,7 @@ Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 
 - **Moving:** send what Windows would have moved the cursor, after its own acceleration, and keep the real cursor still.
 - **Buttons and keys:** send whole states. Skip the repeats Windows generates; the receiver repeats by itself.
 - **Keys:** HID usages by physical position, from scan codes. In the default mode Ctrl becomes ⌘ and the Windows key becomes Control, so Ctrl+C copies on the Mac. The main one translates; the receiver applies the report as it comes.
+- **Long push back:** in `remote`, a push towards home longer than any screen (4000 units), without moving the other way, with no button held and with no RETURN, gives the cursor back and sends LEAVE.
 - **Coming back:** at RETURN, put the cursor just inside the edge at that height.
 - **Known limit:** hooks see nothing while an administrator window has the focus. Check in the spike what happens if one appears in `remote`, and make sure the cursor comes back.
 - The tablet stays connected to the Mac. In version 1 the PC controls the Mac only; reaching the tablet through the Mac comes later.

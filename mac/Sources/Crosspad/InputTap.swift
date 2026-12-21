@@ -7,6 +7,7 @@ import CrosspadCore
 protocol InputTapDelegate: AnyObject {
     func tapSawMacMotion(location: CGPoint, deltaX: Double)
     func tapForwardMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons)
+    func tapForwardPixelScroll(vertical: Double, horizontal: Double, momentum: Bool)
     func tapForwardKeyboard(_ report: [UInt8])
     func tapForwardTouchpad(_ report: [UInt8])
     func tapTypeText(_ text: String)
@@ -245,6 +246,10 @@ final class InputTap {
         let vertical: Int
         let horizontal: Int
         if event.scrollIsContinuous {
+            // The PC turns pixels into 1/120 of a notch; the tablet still gets whole ticks below.
+            delegate?.tapForwardPixelScroll(
+                vertical: event.scrollPoints.vertical, horizontal: event.scrollPoints.horizontal,
+                momentum: event.scrollIsMomentum)
             scrollRemainder.vertical += event.scrollPoints.vertical
             scrollRemainder.horizontal += event.scrollPoints.horizontal
             vertical = Int(scrollRemainder.vertical / Self.pointsPerWheelTick)

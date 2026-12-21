@@ -45,19 +45,22 @@ public struct PCLinkCallbacks: Sendable {
     public var onAction: @Sendable (PCSessionAction) -> Void
     public var onError: @Sendable (String) -> Void
     public var onFound: @Sendable ([PCFound]) -> Void
+    public var onPermissionNeeded: @Sendable () -> Void
 
     public init(
         onState: @escaping @Sendable (PCLinkState) -> Void = { _ in },
         onCode: @escaping @Sendable (String) -> Void = { _ in },
         onAction: @escaping @Sendable (PCSessionAction) -> Void = { _ in },
         onError: @escaping @Sendable (String) -> Void = { _ in },
-        onFound: @escaping @Sendable ([PCFound]) -> Void = { _ in }
+        onFound: @escaping @Sendable ([PCFound]) -> Void = { _ in },
+        onPermissionNeeded: @escaping @Sendable () -> Void = {}
     ) {
         self.onState = onState
         self.onCode = onCode
         self.onAction = onAction
         self.onError = onError
         self.onFound = onFound
+        self.onPermissionNeeded = onPermissionNeeded
     }
 }
 
@@ -430,7 +433,7 @@ public final class PCLink: @unchecked Sendable {
             self.refreshTicker()
         }
         lookTimeout = work
-        queue.asyncAfter(deadline: .now() + 5, execute: work)
+        queue.asyncAfter(deadline: .now() + PCLinkLimits.searchSeconds, execute: work)
     }
 
     private func ended(_ ending: PCConnection.Ending) {
@@ -507,6 +510,8 @@ public final class PCLink: @unchecked Sendable {
                 if problem == .authFailed {
                     stick(text)
                 }
+            case .permissionNeeded:
+                callbacks.onPermissionNeeded()
             case .close:
                 shouldClose = true
             }

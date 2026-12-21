@@ -27,6 +27,7 @@ public struct PCLinkDriver: Sendable {
         case main(PCMainChoice)
         case connected
         case error(Problem)
+        case permissionNeeded
         case close
     }
 
@@ -236,8 +237,11 @@ public struct PCLinkDriver: Sendable {
             case .applied(let choice):
                 outputs.append(.main(choice))
                 outputs += applySession(session.handle(.mainChanged(choice.computer), now: 0))
-            case .refused:
+            case .refused(let reason):
                 outputs += applySession(session.handle(.mainChangePending(false), now: 0))
+                if reason == .needsPermission {
+                    outputs.append(.permissionNeeded)
+                }
             case .linkLost:
                 outputs += loseLink()
             case .sendAvailability:

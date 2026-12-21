@@ -35,6 +35,7 @@ extension SharedDevice {
     func receiveText(_ text: String) {}
     func receiveGesture(_ command: HelperCommand) {}
     func pointerNearEdge() {}
+    func receivePixelScroll(vertical: Double, horizontal: Double, momentum: Bool) {}
 }
 
 /// What a device may ask of the Mac: capture the cursor, give it back, refresh shared UI.

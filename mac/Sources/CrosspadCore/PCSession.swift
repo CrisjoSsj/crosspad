@@ -38,6 +38,8 @@ public enum PCSessionInput: Equatable, Sendable {
     case desktopLocked(Bool)
     case emergencyRelease
     case pointerMoved(dx: Int, buttonHeld: Bool)
+    /// MOVE, BUTTONS, SCROLL or KEYS from the Mac, sent only while the cursor is on the PC.
+    case macInput(PCMessage)
     /// Mac cursor is at the edge facing the PC and a move pushed further out.
     case macCursorPushedOut(height: UInt16, buttonHeld: Bool)
     case tick
@@ -151,6 +153,9 @@ public struct PCSession: Sendable {
             return emergency()
         case .pointerMoved(let dx, let buttonHeld):
             return longPush(dx: dx, buttonHeld: buttonHeld)
+        case .macInput(let message):
+            guard case .remote(entered: true) = state else { return [] }
+            return [.send(message)]
         case .macCursorPushedOut(let height, let buttonHeld):
             return edgeReturn(height: height, buttonHeld: buttonHeld)
         }

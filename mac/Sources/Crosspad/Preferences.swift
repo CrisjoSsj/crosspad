@@ -14,6 +14,11 @@ struct Preferences {
     private static let tabletNameKey = "tabletName"
     private static let linkModeKey = "tabletLinkMode"
     private static let wirelessSerialKey = "lastWirelessSerial"
+    private static let pcPlacementKey = "pcPlacement"
+    private static let pcPlacementChosenKey = "pcPlacementChosen"
+    private static let pcNameKey = "pcName"
+    private static let pcPairedKey = "pcPaired"
+    private static let pcAllowsControlKey = "pcAllowsControl"
 
     private let defaults = UserDefaults.standard
 
@@ -71,6 +76,43 @@ struct Preferences {
         nonmutating set {
             defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.tabletPlacementKey)
         }
+    }
+
+    /// Side and height of the laptop. Missing key means it has never been arranged.
+    var pcPlacement: DevicePlacement {
+        get {
+            if let data = defaults.data(forKey: Self.pcPlacementKey),
+               let placement = try? JSONDecoder().decode(DevicePlacement.self, from: data) {
+                return placement
+            }
+            return DevicePlacement(
+                side: PCPlacement.firstSide(tabletSide: tabletPlacement.side),
+                centerY: tabletPlacement.centerY)
+        }
+        nonmutating set {
+            defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.pcPlacementKey)
+        }
+    }
+
+    var pcPlacementWasChosen: Bool {
+        get { defaults.bool(forKey: Self.pcPlacementChosenKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.pcPlacementChosenKey) }
+    }
+
+    var pcName: String? {
+        get { defaults.string(forKey: Self.pcNameKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.pcNameKey) }
+    }
+
+    var pcIsPaired: Bool {
+        get { defaults.bool(forKey: Self.pcPairedKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.pcPairedKey) }
+    }
+
+    /// Off until the person allows the laptop to control this Mac.
+    var pcAllowsControl: Bool {
+        get { defaults.bool(forKey: Self.pcAllowsControlKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.pcAllowsControlKey) }
     }
 
     /// Last name read from the tablet, kept so the window still has it when the link is down.

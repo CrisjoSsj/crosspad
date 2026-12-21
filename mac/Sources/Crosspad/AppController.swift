@@ -25,6 +25,10 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     private var cursorOwner = CursorOwner()
     private var devices: [String: any SharedDevice] = [:]
     private let tablet: TabletDevice
+    private let pc: PCDevice
+    private let pcLink: PCLink
+    private let pairing: PairingWindowController
+    private let pcMenu = PCMenu()
 
     var macHasCursor: Bool { cursorOwner.holder == nil && preferences.isEnabled }
 
@@ -32,6 +36,10 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         let displays = AppController.displayBounds()
         macEdge = MacEdge(displays: displays)
         tablet = TabletDevice(adb: adb, preferences: preferences)
+        let linkBox = PCLinkBridge()
+        pcLink = PCLink(callbacks: linkBox.callbacks)
+        pc = PCDevice(preferences: preferences, link: pcLink)
+        pairing = PairingWindowController(link: pcLink)
         arrangement = DeviceArrangement(displays: displays, devices: [tablet.arrangedDevice])
         arrangeSession = ArrangementSession(arrangement: arrangement)
         arrangeWindow = ArrangementWindowController(session: arrangeSession)
@@ -41,6 +49,17 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
             linkMode: preferences.linkMode)
         tablet.attach(host: self)
         devices[tablet.id] = tablet
+        pc.attach(host: self)
+        if pc.showsRow { devices[pc.id] = pc }
+        linkBox.controller = self
+        pairing.onArrange = { [weak self] in self?.openArrangeWindow() }
+        pairing.onPaired = { [weak self] name in self?.pcPaired(name) }
+        pcMenu.onPair = { [weak self] in self?.pairing.show() }
+        pcMenu.onAllow = { [weak self] allowed in self?.pc.allowControl(allowed) }
+        pcMenu.onForget = { [weak self] in self?.forgetPC() }
+        pcMenu.onChooseMain = { [weak self] computer in self?.pc.chooseMain(computer) }
+        status.setPCItems(pcMenu.items)
+        refreshPCMenu()
         tap.delegate = self
         tap.speed = preferences.pointerSpeed
         tap.commandRole = preferences.commandRole
@@ -90,6 +109,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         }
         installTap(prompt: true)
         tablet.startCableWatch()
+        pc.startIfNeeded()
     }
 
     func shutdown() {
@@ -99,6 +119,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         }
         tap.forwarding = false
         tablet.shutdown()
+        pc.shutdown()
         sharingNotifications.publishOff()
     }
 
@@ -152,6 +173,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         }
         Log.app.notice("Event tap installed")
         tablet.start()
+        pc.startIfNeeded()
     }
 
     private func setSharingEnabled(_ enabled: Bool) {
@@ -189,7 +211,13 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     private func rebuildArrangement() {
         arrangement = DeviceArrangement(
             displays: AppController.displayBounds(),
-            devices: devices.values.map(\.arrangedDevice))
+            devices: arrangedDevices())
+    }
+
+    private func arrangedDevices() -> [ArrangedDevice] {
+        var list = [tablet.arrangedDevice]
+        if pc.showsRow { list.append(pc.arrangedDevice) }
+        return list
     }
 
     private func refreshArrangeWindow() {
@@ -197,13 +225,66 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         let frames = displays.map(\.frame)
         let current = frames.isEmpty ? [MacDisplaySnapshot.mainDisplay()] : frames
         arrangement = DeviceArrangement(
-            displays: current, devices: devices.values.map(\.arrangedDevice))
+            displays: current, devices: arrangedDevices())
         arrangeSession.displays = displays.isEmpty
             ? [ArrangementDisplay(
                 id: 0, name: "Pantalla", frame: MacDisplaySnapshot.mainDisplay(), isMain: true, wallpaper: nil)]
             : displays
         arrangeSession.arrangement = arrangement
-        arrangeSession.devices = devices.values.map(\.arrangementRow)
+        var rows = [tablet.arrangementRow]
+        if pc.showsRow { rows.append(pc.arrangementRow) }
+        arrangeSession.devices = rows
+        let beyond = arrangement.frame(of: tablet.id).map { [$0] } ?? []
+        pc.setDesktop(displays: current, devices: beyond)
+        refreshPCMenu()
+    }
+
+    func pcLinkState(_ state: PCLinkState) {
+        pc.handleLink(state: state, code: nil, error: nil, found: [])
+        if state == .connected, pairing.isShowing { pairing.notePaired(name: preferences.pcName ?? "Laptop") }
+        if case .attention(let text) = state { pairing.noteFailed(text) }
+        refreshPCMenu()
+    }
+
+    func pcLinkCode(_ code: String) { pairing.noteCode(code) }
+    func pcLinkError(_ text: String) { pairing.noteFailed(text) }
+    func pcLinkFound(_ found: [PCFound]) { pairing.noteFound(found) }
+    func pcLinkAction(_ action: PCSessionAction) { pc.handle(action: action) }
+    func pcNeedsPermission() { askPCPermission() }
+
+    private func pcPaired(_ name: String) {
+        pc.notePaired(name: name)
+        devices[pc.id] = pc
+        pc.startIfNeeded()
+        refreshArrangeWindow()
+    }
+
+    private func forgetPC() {
+        pc.noteForgotten()
+        devices[pc.id] = nil
+        refreshArrangeWindow()
+    }
+
+    private func askPCPermission() {
+        guard PCPermissionAsk.shouldAsk(reason: .needsPermission, alreadyAllowed: preferences.pcAllowsControl)
+        else { return }
+        let alert = NSAlert()
+        alert.messageText = PCPermissionCopy.question(name: preferences.pcName ?? "la laptop")
+        alert.addButton(withTitle: PCPermissionCopy.deny)
+        alert.addButton(withTitle: PCPermissionCopy.allow)
+        if alert.runModal() == .alertSecondButtonReturn {
+            pc.allowControl(true)
+        }
+    }
+
+    private func refreshPCMenu() {
+        pcMenu.refresh(
+            paired: preferences.pcIsPaired,
+            name: PCArrangementStatus.name(preferences.pcName ?? "Laptop"),
+            status: pc.statusText ?? "Sin conexión",
+            allowsControl: preferences.pcAllowsControl,
+            main: PCKeyStore().load()?.main.computer ?? .mac,
+            connected: pc.arrangementRow.isConnected)
     }
 
     private func bringCursorHome(from device: any SharedDevice, height: Double?) {
@@ -240,6 +321,10 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         holder?.receiveMouse(dx: dx, dy: dy, wheel: wheel, pan: pan, buttons: buttons)
     }
 
+    func tapForwardPixelScroll(vertical: Double, horizontal: Double, momentum: Bool) {
+        holder?.receivePixelScroll(vertical: vertical, horizontal: -horizontal, momentum: momentum)
+    }
+
     func tapForwardKeyboard(_ report: [UInt8]) {
         holder?.receiveKeyboard(report)
     }
@@ -269,6 +354,32 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
 
     private var holder: (any SharedDevice)? {
         cursorOwner.holder.flatMap { devices[$0] }
+    }
+
+    /// Hops PC link callbacks onto the main actor.
+    fileprivate final class PCLinkBridge: @unchecked Sendable {
+        weak var controller: AppController?
+        var callbacks: PCLinkCallbacks {
+            PCLinkCallbacks(
+                onState: { [weak self] state in
+                    DispatchQueue.main.async { self?.controller?.pcLinkState(state) }
+                },
+                onCode: { [weak self] code in
+                    DispatchQueue.main.async { self?.controller?.pcLinkCode(code) }
+                },
+                onAction: { [weak self] action in
+                    DispatchQueue.main.async { self?.controller?.pcLinkAction(action) }
+                },
+                onError: { [weak self] text in
+                    DispatchQueue.main.async { self?.controller?.pcLinkError(text) }
+                },
+                onFound: { [weak self] found in
+                    DispatchQueue.main.async { self?.controller?.pcLinkFound(found) }
+                },
+                onPermissionNeeded: { [weak self] in
+                    DispatchQueue.main.async { self?.controller?.pcNeedsPermission() }
+                })
+        }
     }
 
     private static func displayBounds() -> [CGRect] {

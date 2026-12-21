@@ -1,0 +1,44 @@
+[package]
+name = "crosspad-windows"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Crosspad for Windows: shares a Mac's keyboard and mouse with this PC over the local network."
+
+[[bin]]
+name = "crosspad"
+path = "src/main.rs"
+
+[[example]]
+name = "crosspad-probe"
+path = "examples/crosspad-probe.rs"
+
+[dependencies]
+crosspad-core = { path = "../crosspad-core" }
+mio = { version = "1", features = ["os-poll", "net"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+ring = "0.17"
+
+[dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_Dns",
+    "Win32_Networking_NetworkListManager",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Globalization",
+]

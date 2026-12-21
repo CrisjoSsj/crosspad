@@ -41,6 +41,8 @@ final class AppController: InputTapDelegate {
     private var pendingLoss = PendingLinkLoss()
     /// Counts a silent push toward the return edge when the strip does not answer.
     private var returnEscape: ReturnEscape?
+    /// Last Wi-Fi identity failure, so the arrangement window can say why the tablet is unused.
+    private var lastConnectError: Error?
 
     init(adb: Adb) {
         self.adb = adb
@@ -183,21 +185,39 @@ final class AppController: InputTapDelegate {
             return usb
         }
         // No cable, or adb already holds it.
+        let hasKey = TabletKeyStore.load() != nil
+        func devices() -> [AdbDevice] { (try? TabletLinks.devices(adb: adb)) ?? [] }
         func chooseAdb() -> TabletLinkChoice {
             TabletLinkChooser.choose(
-                mode: mode, cablePresent: false, devices: (try? TabletLinks.devices(adb: adb)) ?? [],
-                preferredWireless: lastWirelessSerial)
+                mode: mode, cablePresent: false, devices: devices(),
+                preferredWireless: lastWirelessSerial, hasKey: hasKey)
         }
         var choice = chooseAdb()
-        if choice == .unavailable, mode != .cableOnly {
+        if choice == .unavailable, mode != .cableOnly, hasKey {
             TabletLinks.reconnectKnownWireless(
                 adb: adb, serial: lastWirelessSerial, address: lastWirelessAddress)
             choice = chooseAdb()
         }
-        guard case .adb(let serial) = choice else { throw TabletLinksError.noTablet }
-        return try connectOverAdb(
-            adb: adb, serial: serial, smoothness: smoothness,
-            onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
+        if case .adb(let serial) = choice, !AdbDevices.isWireless(serial) {
+            return try connectOverAdb(
+                adb: adb, serial: serial, smoothness: smoothness,
+                onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
+        }
+        let candidates = TabletLinkChooser.wirelessCandidates(
+            mode: mode, devices: devices(), preferredWireless: lastWirelessSerial, hasKey: hasKey)
+        var lastAuthError: Error?
+        for serial in candidates {
+            do {
+                return try connectOverAdb(
+                    adb: adb, serial: serial, smoothness: smoothness,
+                    onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
+            } catch {
+                lastAuthError = error
+            }
+        }
+        if let lastAuthError { throw lastAuthError }
+        if !hasKey, mode != .cableOnly { throw EdgeLinkError.noKey }
+        throw TabletLinksError.noTablet
     }
 
     /// USB accessory first: it needs no developer options. Nil when there is no USB tablet, or when
@@ -226,11 +246,8 @@ final class AppController: InputTapDelegate {
     ) throws -> TabletConnection {
         let links = TabletLinks(adb: adb, serial: serial)
         do {
-            try links.edge.start(onEvent: onEvent, onLost: onLost)
-            try links.scrcpy.start(onClipboard: onClipboard, onLost: onLost)
-            try links.input.start(
-                bufferMillis: InputFrame.bufferMillis(forSerial: serial, smoothness: smoothness), onLost: onLost)
-            links.readModel()
+            try links.start(
+                smoothness: smoothness, onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
             return links
         } catch {
             links.stop()
@@ -244,6 +261,7 @@ final class AppController: InputTapDelegate {
             return
         }
         connecting = false
+        lastConnectError = nil
         self.connection = connection
         tap.typesText = connection.typesText
         tap.usesTouchpadScroll = connection.supportsTouchpad
@@ -269,21 +287,40 @@ final class AppController: InputTapDelegate {
     private func connectFailed(_ error: Error, attempt: Int) {
         guard attempt == generation else { return }
         connecting = false
+        lastConnectError = error
         Log.app.error("Connection failed: \(String(describing: error), privacy: .public)")
         status.show(Self.statusText(for: error, mode: preferences.linkMode))
         refreshArrangeWindow()
         scheduleReconnect()
     }
 
+    private static func arrangementMissing(mode: TabletLinkMode, error: Error?) -> String {
+        if let edge = error as? EdgeLinkError {
+            switch edge {
+            case .noKey: return TabletAuth.noKeyArrangement
+            case .proofFailed: return TabletAuth.proofFailedArrangement
+            case .helperNotRunning: break
+            }
+        }
+        return TabletLinkChooser.missingStatus(for: mode, hasKey: TabletKeyStore.load() != nil)
+    }
+
     /// What the person can do about it, in the menu bar.
     private static func statusText(for error: Error, mode: TabletLinkMode) -> String {
+        if let edge = error as? EdgeLinkError {
+            switch edge {
+            case .noKey: return TabletAuth.noKeyStatus
+            case .proofFailed: return TabletAuth.proofFailedStatus
+            case .helperNotRunning: break
+            }
+        }
         switch error as? UsbAccessoryError {
         case .helperNotAnswering:
-            "Abre Crosspad en la tablet y acepta el aviso del accesorio USB"
+            return "Abre Crosspad en la tablet y acepta el aviso del accesorio USB"
         case .protocolTooOld:
-            "Esta tablet no permite mouse y teclado por USB"
+            return "Esta tablet no permite mouse y teclado por USB"
         default:
-            TabletLinkChooser.missingStatus(for: mode)
+            return TabletLinkChooser.missingStatus(for: mode, hasKey: TabletKeyStore.load() != nil)
         }
     }
 
@@ -448,7 +485,8 @@ final class AppController: InputTapDelegate {
                     sharingOn: bridge.state != .off,
                     pause: paused ? bridge.tabletAvailability : nil,
                     connected: connected, wireless: wireless,
-                    missing: TabletLinkChooser.missingStatus(for: preferences.linkMode)),
+                    missing: Self.arrangementMissing(
+                        mode: preferences.linkMode, error: lastConnectError)),
                 isConnected: connected && bridge.state != .off && !paused),
         ]
     }
@@ -470,6 +508,8 @@ final class AppController: InputTapDelegate {
             handle(.tabletEdge(edge))
         case .availability(let availability):
             handle(.tabletAvailability(availability))
+        case .proof, .noKey:
+            break
         }
     }
 

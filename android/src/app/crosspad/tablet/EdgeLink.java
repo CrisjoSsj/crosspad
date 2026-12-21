@@ -8,6 +8,7 @@ import android.util.Log;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -118,14 +119,32 @@ final class EdgeLink {
     private void readCommands(LocalSocket socket) {
         try {
             InputStream input = socket.getInputStream();
-            int command;
-            while ((command = input.read()) != -1) {
-                if (command == EdgeEvents.COMMAND_HELLO) {
-                    send(Availability.greeting(context));
-                } else if (command != EdgeEvents.COMMAND_GOODBYE) {
-                    // The adb socket closing is what drops the link; goodbye is not unknown.
-                    commandListener.onCommand(command);
+            CommandParser parser = new CommandParser(new CommandParser.Listener() {
+                @Override
+                public void onCommand(int command) {
+                    if (command == EdgeEvents.COMMAND_HELLO) {
+                        send(Availability.greeting(context));
+                    } else if (command != EdgeEvents.COMMAND_GOODBYE) {
+                        // The adb socket closing is what drops the link; goodbye is not unknown.
+                        commandListener.onCommand(command);
+                    }
                 }
+
+                @Override
+                public void onKey(byte[] key) {
+                    // KEY is USB-only. Consume the payload so later commands stay in step.
+                    Arrays.fill(key, (byte) 0);
+                }
+
+                @Override
+                public void onChallenge(byte[] nonce) {
+                    send(TabletKeys.answer(context, nonce));
+                }
+            });
+            byte[] buffer = new byte[256];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                parser.feed(buffer, 0, read);
             }
         } catch (IOException e) {
             Log.i(TAG, "Command stream ended: " + e.getMessage());

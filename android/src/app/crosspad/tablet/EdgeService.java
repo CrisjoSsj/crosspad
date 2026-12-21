@@ -205,6 +205,11 @@ public final class EdgeService extends AccessibilityService {
                     Log.w(TAG, "The system refused to show recent apps");
                 }
                 break;
+            case EdgeEvents.COMMAND_HOME:
+                if (!performGlobalAction(GLOBAL_ACTION_HOME)) {
+                    Log.w(TAG, "The system refused to go to the home screen");
+                }
+                break;
             case EdgeEvents.COMMAND_STRIP_LEFT:
             case EdgeEvents.COMMAND_STRIP_RIGHT:
                 ReturnEdge.applyCommand(this, command);

@@ -150,10 +150,9 @@ final class AccessoryLink {
     private static void readCommands(Context context, ParcelFileDescriptor opened) {
         try (FileInputStream input = new FileInputStream(opened.getFileDescriptor())) {
             byte[] buffer = new byte[READ_SIZE];
-            int read;
-            while ((read = input.read(buffer)) > 0) {
-                for (int i = 0; i < read; i++) {
-                    int command = buffer[i] & 0xFF;
+            CommandParser parser = new CommandParser(new CommandParser.Listener() {
+                @Override
+                public void onCommand(int command) {
                     if (command == EdgeEvents.COMMAND_HELLO) {
                         markPresent(context);
                     } else if (command == EdgeEvents.COMMAND_GOODBYE) {
@@ -165,6 +164,21 @@ final class AccessoryLink {
                         EdgeService.deliverCommand(command);
                     }
                 }
+
+                @Override
+                public void onKey(byte[] key) {
+                    TabletKeys.replace(context, key);
+                }
+
+                @Override
+                public void onChallenge(byte[] nonce) {
+                    // Identity, not availability: answer even when sharing is off.
+                    send(TabletKeys.answer(context, nonce));
+                }
+            });
+            int read;
+            while ((read = input.read(buffer)) > 0) {
+                parser.feed(buffer, 0, read);
             }
         } catch (IOException e) {
             Log.i(TAG, "USB link ended: " + e.getMessage());

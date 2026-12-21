@@ -61,6 +61,7 @@ public final class EdgeEventsTest {
     }
 
     private static void namesTheReturnStripCommands() {
+        check("home", EdgeEvents.COMMAND_HOME, 0x24);
         check("strip left", EdgeEvents.COMMAND_STRIP_LEFT, 0x31);
         check("strip right", EdgeEvents.COMMAND_STRIP_RIGHT, 0x32);
         check("hello unchanged", EdgeEvents.COMMAND_HELLO, 0x01);

@@ -27,21 +27,21 @@ struct TabletLinkChooserTests {
     func automaticPrefersCableAdb() {
         #expect(TabletLinkChooser.choose(
             mode: .automatic, cablePresent: false, devices: [wifi, cable],
-            preferredWireless: wifi.serial) == .adb(serial: cable.serial))
+            preferredWireless: wifi.serial, hasKey: true) == .adb(serial: cable.serial))
     }
 
     @Test("Automatic uses USB accessory when the cable is present and adb does not hold it")
     func automaticUsesUsbWhenCableFree() {
         #expect(TabletLinkChooser.choose(
             mode: .automatic, cablePresent: true, devices: [wifi],
-            preferredWireless: wifi.serial) == .usbAccessory)
+            preferredWireless: wifi.serial, hasKey: true) == .usbAccessory)
     }
 
     @Test("Automatic uses Wi-Fi when there is no cable")
     func automaticUsesWifiWithoutCable() {
         #expect(TabletLinkChooser.choose(
             mode: .automatic, cablePresent: false, devices: [wifi],
-            preferredWireless: nil) == .adb(serial: wifi.serial))
+            preferredWireless: wifi.serial, hasKey: true) == .adb(serial: wifi.serial))
     }
 
     @Test("Cable only never picks a wireless serial")
@@ -62,14 +62,14 @@ struct TabletLinkChooserTests {
     func cableOnlyUsesAdbCable() {
         #expect(TabletLinkChooser.choose(
             mode: .cableOnly, cablePresent: false, devices: [cable, wifi],
-            preferredWireless: wifi.serial) == .adb(serial: cable.serial))
+            preferredWireless: wifi.serial, hasKey: true) == .adb(serial: cable.serial))
     }
 
     @Test("Wi-Fi only uses a wireless serial even when the cable is plugged in")
     func wifiOnlyIgnoresCable() {
         #expect(TabletLinkChooser.choose(
             mode: .wifiOnly, cablePresent: true, devices: [cable, wifi],
-            preferredWireless: nil) == .adb(serial: wifi.serial))
+            preferredWireless: wifi.serial, hasKey: true) == .adb(serial: wifi.serial))
     }
 
     @Test("Wi-Fi only stays unavailable when only the cable is present")
@@ -94,7 +94,66 @@ struct TabletLinkChooserTests {
     func prefersRememberedWireless() {
         #expect(TabletLinkChooser.choose(
             mode: .wifiOnly, cablePresent: false, devices: [otherWifi, wifi, tlsWifi],
-            preferredWireless: wifi.serial) == .adb(serial: wifi.serial))
+            preferredWireless: wifi.serial, hasKey: true) == .adb(serial: wifi.serial))
+    }
+
+    @Test("Wireless serials on port 5555 are never chosen")
+    func rejectsTcpipPort() {
+        let tcpip = AdbDevice(serial: "192.168.1.50:5555", state: "device")
+        #expect(TabletLinkChooser.choose(
+            mode: .wifiOnly, cablePresent: false, devices: [tcpip],
+            preferredWireless: tcpip.serial, hasKey: true) == .unavailable)
+    }
+
+    @Test("A tablet whose port changed is still tried, because the proof decides, not the address")
+    func triesOthersAfterTheRemembered() {
+        #expect(TabletLinkChooser.wirelessCandidates(
+            mode: .wifiOnly, devices: [otherWifi], preferredWireless: wifi.serial, hasKey: true)
+            == [otherWifi.serial])
+        #expect(TabletLinkChooser.wirelessCandidates(
+            mode: .wifiOnly, devices: [wifi, otherWifi], preferredWireless: otherWifi.serial, hasKey: true)
+            == [otherWifi.serial, wifi.serial])
+    }
+
+    @Test("Cable only never tries Wi-Fi, even without a cable")
+    func cableOnlyHasNoWirelessCandidates() {
+        #expect(TabletLinkChooser.wirelessCandidates(
+            mode: .cableOnly, devices: [wifi, otherWifi], preferredWireless: wifi.serial, hasKey: true).isEmpty)
+    }
+
+    @Test("With no remembered tablet and a key, every ready wireless device may be tried")
+    func triesWirelessWhenKeyExists() {
+        #expect(TabletLinkChooser.wirelessCandidates(
+            mode: .automatic, devices: [otherWifi, wifi], preferredWireless: nil, hasKey: true)
+            == [wifi.serial, otherWifi.serial])
+        #expect(TabletLinkChooser.choose(
+            mode: .wifiOnly, cablePresent: false, devices: [otherWifi, wifi],
+            preferredWireless: nil, hasKey: true) == .adb(serial: wifi.serial))
+    }
+
+    @Test("With no remembered tablet and no key, Wi-Fi is not used")
+    func noKeyBlocksWifi() {
+        #expect(TabletLinkChooser.choose(
+            mode: .wifiOnly, cablePresent: false, devices: [wifi],
+            preferredWireless: nil, hasKey: false) == .unavailable)
+        #expect(TabletLinkChooser.missingStatus(for: .wifiOnly, hasKey: false)
+            == "Conecta la tablet por cable una vez para poder usar el Wi‑Fi")
+    }
+
+    @Test("A remembered wireless serial is not chosen until a key exists")
+    func rememberedWifiNeedsKey() {
+        #expect(TabletLinkChooser.choose(
+            mode: .wifiOnly, cablePresent: false, devices: [wifi],
+            preferredWireless: wifi.serial, hasKey: false) == .unavailable)
+        #expect(TabletLinkChooser.wirelessCandidates(
+            mode: .automatic, devices: [wifi], preferredWireless: wifi.serial, hasKey: false).isEmpty)
+    }
+
+    @Test("Trying every wireless device still skips port 5555")
+    func candidatesSkipTcpip() {
+        let tcpip = AdbDevice(serial: "192.168.1.50:5555", state: "device")
+        #expect(TabletLinkChooser.wirelessCandidates(
+            mode: .automatic, devices: [tcpip, wifi], preferredWireless: nil, hasKey: true) == [wifi.serial])
     }
 
     @Test("With several ready cable tablets the lowest serial is chosen")
@@ -109,10 +168,10 @@ struct TabletLinkChooserTests {
         #expect(AdbDevices.isWireless(tlsWifi.serial))
         #expect(TabletLinkChooser.choose(
             mode: .cableOnly, cablePresent: false, devices: [tlsWifi],
-            preferredWireless: tlsWifi.serial) == .unavailable)
+            preferredWireless: tlsWifi.serial, hasKey: true) == .unavailable)
         #expect(TabletLinkChooser.choose(
             mode: .wifiOnly, cablePresent: false, devices: [tlsWifi],
-            preferredWireless: nil) == .adb(serial: tlsWifi.serial))
+            preferredWireless: tlsWifi.serial, hasKey: true) == .adb(serial: tlsWifi.serial))
     }
 
     @Test("adb devices output becomes serial and state pairs")

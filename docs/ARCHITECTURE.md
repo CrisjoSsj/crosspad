@@ -55,14 +55,18 @@ If the tablet is already in accessory mode but the helper does not answer (its a
 
 The same bytes on both transports (`EdgeEvents.java`, `EdgeEventDecoder.swift`):
 
-- Tablet → Mac: the greeting is the magic `PNT1` and one availability frame; it may be repeated between frames. Every frame has 3 bytes: a type and a big-endian `u16`. Types 1 enter, 2 move and 3 exit the edge strip carry the pointer height as a fraction of the screen. Type 4 is availability: 1 accepts the cursor, 0 switched off on the tablet, 2 switched on but without its accessibility service, so there is no return strip.
-- Mac → tablet: one-byte commands (`HelperCommand`): `0x01` hello (greet again; also the heartbeat), `0x02` goodbye (USB only: the Mac stopped using the link, although the accessory stays open), `0x21`/`0x22` next/previous app, `0x23` toggle recent apps, `0x31`/`0x32` put the return strip on the left/right edge.
+- Tablet → Mac: the greeting is the magic `PNT1` and one availability frame; it may be repeated between frames. Every frame has 3 bytes: a type and a big-endian `u16`. Types 1 enter, 2 move and 3 exit the edge strip carry the pointer height as a fraction of the screen. Type 4 is availability: 1 accepts the cursor, 0 switched off on the tablet, 2 switched on but without its accessibility service, so there is no return strip. Type 5 is the answer to a challenge and carries 32 bytes instead of 2; type 6 says the tablet has no key.
+- Mac → tablet: one-byte commands (`HelperCommand`): `0x01` hello (greet again; also the heartbeat), `0x02` goodbye (USB only: the Mac stopped using the link, although the accessory stays open), `0x21`/`0x22` next/previous app, `0x23` toggle recent apps, `0x24` home screen, `0x40` key (followed by 32 bytes, accepted only over the USB accessory), `0x41` challenge (followed by a 32-byte nonce), `0x31`/`0x32` put the return strip on the left/right edge.
 
 The Mac app and the helper must be updated together: the Mac waits for the availability frame.
 
 ## Choosing the link
 
-`TabletLinkChooser` picks one link from the menu mode: automatic (cable first), cable only or Wi-Fi only. The USB accessory is tried before adb is even run, because starting adb's server takes the cable when USB debugging is on. Wi-Fi reconnects only to a tablet already used, through adb's encrypted wireless debugging; `adb tcpip` is never used, since it would send everything typed in the clear.
+`TabletLinkChooser` picks one link from the menu mode: automatic (cable first), cable only or Wi-Fi only. The USB accessory is tried before adb is even run, because starting adb's server takes the cable when USB debugging is on. Wi-Fi goes through adb's encrypted wireless debugging; `adb tcpip` is never used, since it would send everything typed in the clear.
+
+## Trusting the tablet over Wi-Fi
+
+adb lets the tablet check the Mac, but not the other way round, and anybody on the network can announce the tablet's name. So the Mac gives the tablet a random 32-byte key over the cable, once, and over Wi-Fi asks it to prove that it has it before starting anything else: `HMAC-SHA256(key, "crosspad-tablet-auth-v1" || nonce)` with a new nonce each time (`TabletAuth`). Without the right proof the Mac does not use that tablet. The Mac keeps the key in the login keychain and the tablet in the Android Keystore. The cable itself is trusted.
 
 ## Staying alive on the tablet
 

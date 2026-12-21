@@ -9,7 +9,7 @@ public enum AppSwitchDirection: Equatable, Sendable {
 /// Reads macOS "DockSwipe" gesture events (CG event type 30, HID type 23), the ones the Mac uses
 /// to switch spaces with three fingers. Their fields are private; the values were measured on
 /// a MacBook Air trackpad: field 123 is the axis (1 horizontal, 2 vertical), 132 the phase
-/// (1 began, 2 changed, 4 ended, 8 cancelled) and 124 the progress, positive with fingers to the left.
+/// (1 began, 2 changed, 4 ended, 8 cancelled) and 124 the progress, positive with fingers to the left or down.
 public enum AppSwitchSwipe {
     public static let cgEventType: UInt32 = 30
     public static let hidTypeField: UInt32 = 110
@@ -29,12 +29,12 @@ public enum AppSwitchSwipe {
         return progress > 0 ? .next : .previous
     }
 
-    /// What the tablet should do for a finished swipe. Vertical swipes toggle all apps either way,
-    /// like Mission Control: one swipe shows them and the next one hides them again.
+    /// What the tablet should do for a finished swipe. Fingers up show all apps, and hide them again
+    /// when they are already there; fingers down go to the home screen.
     public static func gesture(motion: Int64, phase: Int64, progress: Double) -> HelperCommand? {
         if motion == vertical {
             guard phase == ended, abs(progress) >= minimumProgress else { return nil }
-            return .toggleRecents
+            return progress < 0 ? .toggleRecents : .home
         }
         return direction(motion: motion, phase: phase, progress: progress).map(HelperCommand.switchApp)
     }
@@ -50,6 +50,8 @@ public enum HelperCommand: Equatable, Sendable {
     case switchApp(AppSwitchDirection)
     /// Show or hide all apps (Android recents).
     case toggleRecents
+    /// Go to the tablet's home screen.
+    case home
     /// Put the return strip on the tablet's left edge (tablet sits to the right of the Mac).
     case returnStripOnLeft
     /// Put the return strip on the tablet's right edge (tablet sits to the left of the Mac).
@@ -62,6 +64,7 @@ public enum HelperCommand: Equatable, Sendable {
         case .switchApp(.next): 0x21
         case .switchApp(.previous): 0x22
         case .toggleRecents: 0x23
+        case .home: 0x24
         case .returnStripOnLeft: 0x31
         case .returnStripOnRight: 0x32
         }

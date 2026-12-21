@@ -58,6 +58,23 @@ final class TabletLinks: @unchecked Sendable {
         }
     }
 
+    /// Cable adb needs no proof. Wireless must prove the key before the other links start.
+    func start(smoothness: WifiSmoothness,
+               onEvent: @escaping @Sendable (HelperEvent) -> Void,
+               onLost: @escaping @Sendable (String) -> Void,
+               onClipboard: @escaping @Sendable (String) -> Void) throws {
+        try edge.start(onEvent: onEvent, onLost: onLost)
+        if isWireless {
+            guard let key = TabletKeyStore.load() else { throw EdgeLinkError.noKey }
+            try edge.proveIdentity(key: key)
+        }
+        edge.startReader(onEvent: onEvent, onLost: onLost)
+        try scrcpy.start(onClipboard: onClipboard, onLost: onLost)
+        try input.start(
+            bufferMillis: InputFrame.bufferMillis(forSerial: serial, smoothness: smoothness), onLost: onLost)
+        readModel()
+    }
+
     func stop() {
         edge.stop()
         scrcpy.stop()

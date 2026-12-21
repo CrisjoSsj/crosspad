@@ -78,19 +78,36 @@ final class TCPSocket: @unchecked Sendable {
             return
         }
         writeQueue.async { [self] in
-            lock.lock()
-            let alreadyClosed = closed
-            lock.unlock()
-            guard !alreadyClosed else { return }
-            var offset = 0
-            while offset < bytes.count {
-                let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + offset, bytes.count - offset) }
-                // A failed write means the peer is gone; the reader thread reports it.
-                guard written > 0 else { return }
-                offset += written
-            }
+            writeNow(bytes)
         }
         lock.unlock()
+    }
+
+    /// Handshake writes wait until the bytes are on the socket, so a proof cannot be missed.
+    func sendNow(_ bytes: [UInt8]) {
+        lock.lock()
+        guard acceptingWrites else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        writeQueue.sync { [self] in
+            writeNow(bytes)
+        }
+    }
+
+    private func writeNow(_ bytes: [UInt8]) {
+        lock.lock()
+        let alreadyClosed = closed
+        lock.unlock()
+        guard !alreadyClosed else { return }
+        var offset = 0
+        while offset < bytes.count {
+            let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + offset, bytes.count - offset) }
+            // A failed write means the peer is gone; the reader thread reports it.
+            guard written > 0 else { return }
+            offset += written
+        }
     }
 
     func close() {

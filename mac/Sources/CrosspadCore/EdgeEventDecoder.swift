@@ -9,15 +9,19 @@ public enum TabletEdgeEvent: Equatable, Sendable {
 public enum HelperEvent: Equatable, Sendable {
     case edge(TabletEdgeEvent)
     case availability(TabletAvailability)
+    case proof([UInt8])
+    case noKey
 }
 
-/// Streaming decoder for the helper's wire format: "PNT1", then 3-byte frames (type, u16 big-endian).
+/// Streaming decoder for the helper's wire format: "PNT1", then frames.
+/// Hover and availability are 3-byte frames; a proof is type 5 plus 32 bytes.
 /// The greeting (`PNT1` plus one availability frame) may be repeated at any frame boundary.
 public struct EdgeEventDecoder: Sendable {
     public enum DecodeError: Error, Equatable {
         case badMagic
         case unknownType(UInt8)
         case badAvailability(UInt16)
+        case badNoKey(UInt16)
     }
 
     private static let magic = Array("PNT1".utf8)
@@ -42,8 +46,15 @@ public struct EdgeEventDecoder: Sendable {
                 sawMagic = false
                 continue
             }
-            guard buffer.count >= Self.frameSize else { return events }
             let type = buffer[0]
+            if type == TabletAuth.proofType {
+                // Proof is the type byte plus 32 bytes, not a 3-byte frame.
+                guard buffer.count >= 1 + TabletAuth.keySize else { return events }
+                events.append(.proof(Array(buffer[1...TabletAuth.keySize])))
+                buffer.removeFirst(1 + TabletAuth.keySize)
+                continue
+            }
+            guard buffer.count >= Self.frameSize else { return events }
             let value = UInt16(buffer[1]) << 8 | UInt16(buffer[2])
             buffer.removeFirst(Self.frameSize)
             switch type {
@@ -57,6 +68,9 @@ public struct EdgeEventDecoder: Sendable {
                 case 2: events.append(.availability(.serviceMissing))
                 default: throw DecodeError.badAvailability(value)
                 }
+            case TabletAuth.noKeyType:
+                guard value == 0 else { throw DecodeError.badNoKey(value) }
+                events.append(.noKey)
             default:
                 throw DecodeError.unknownType(type)
             }

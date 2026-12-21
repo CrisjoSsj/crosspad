@@ -4,29 +4,36 @@ import CrosspadCore
 
 /// Token and fingerprint in the login keychain; name and main-computer choice in UserDefaults.
 /// The data-protection keychain is not used: Crosspad has no Apple developer entitlement.
+/// Used only from the link's queue, because macOS may ask the person before giving the secret.
 public final class PCKeyStore: PCStoring, @unchecked Sendable {
-    private static let service = "app.crosspad.pc"
-    private static let tokenAccount = "token"
-    private static let fingerprintAccount = "fingerprint"
+    private static let keyLength = 32
     private static let nameKey = "pc.name"
     private static let changeKey = "pc.mainChange"
     private static let computerKey = "pc.mainComputer"
+    /// One item for both, so there is at most one question.
+    private static var identity: [CFString: Any] {
+        [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: "app.crosspad.pc",
+            kSecAttrAccount: "peer",
+        ]
+    }
 
     private let defaults: UserDefaults
+    /// Token followed by fingerprint, as it is in the keychain.
+    private var secret: [UInt8]?
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
     }
 
     public func load() -> PCStoredPeer? {
-        guard let token = read(account: Self.tokenAccount), token.count == 32,
-              let fingerprint = read(account: Self.fingerprintAccount), fingerprint.count == 32
-        else { return nil }
-        let name = defaults.string(forKey: Self.nameKey) ?? "Laptop"
+        if secret == nil { secret = read() }
+        guard let secret else { return nil }
         return PCStoredPeer(
-            token: token,
-            fingerprint: fingerprint,
-            name: name,
+            token: Array(secret.prefix(Self.keyLength)),
+            fingerprint: Array(secret.suffix(Self.keyLength)),
+            name: defaults.string(forKey: Self.nameKey) ?? "Laptop",
             main: PCMainChoice.stored(
                 change: defaults.integer(forKey: Self.changeKey),
                 computer: defaults.integer(forKey: Self.computerKey)
@@ -34,65 +41,48 @@ public final class PCKeyStore: PCStoring, @unchecked Sendable {
         )
     }
 
+    /// The keychain is written only when the laptop changes, not each time the main computer does.
     public func save(_ peer: PCStoredPeer) throws {
-        try write(peer.token, account: Self.tokenAccount)
-        try write(peer.fingerprint, account: Self.fingerprintAccount)
+        let new = peer.token + peer.fingerprint
+        if new != secret {
+            try write(new)
+            secret = new
+        }
         defaults.set(peer.name, forKey: Self.nameKey)
         defaults.set(Int(peer.main.change), forKey: Self.changeKey)
         defaults.set(Int(peer.main.computer.rawValue), forKey: Self.computerKey)
     }
 
     public func forget() throws {
-        try delete(account: Self.tokenAccount)
-        try delete(account: Self.fingerprintAccount)
-        defaults.removeObject(forKey: Self.nameKey)
-        defaults.removeObject(forKey: Self.changeKey)
-        defaults.removeObject(forKey: Self.computerKey)
-    }
-
-    private func read(account: String) -> [UInt8]? {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.service,
-            kSecAttrAccount: account,
-            kSecReturnData: true,
-            kSecMatchLimit: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
-        return Array(data)
-    }
-
-    private func write(_ bytes: [UInt8], account: String) throws {
-        let identity: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.service,
-            kSecAttrAccount: account,
-        ]
-        var add = identity
-        add[kSecValueData] = Data(bytes)
-        switch SecItemAdd(add as CFDictionary, nil) {
-        case errSecSuccess:
-            return
-        case errSecDuplicateItem:
-            let status = SecItemUpdate(identity as CFDictionary, [kSecValueData: Data(bytes)] as CFDictionary)
-            guard status == errSecSuccess else { throw PCKeyStoreError(status: status) }
-        case let status:
-            throw PCKeyStoreError(status: status)
+        secret = nil
+        for key in [Self.nameKey, Self.changeKey, Self.computerKey] {
+            defaults.removeObject(forKey: key)
         }
-    }
-
-    private func delete(account: String) throws {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.service,
-            kSecAttrAccount: account,
-        ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(Self.identity as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw PCKeyStoreError(status: status)
         }
+    }
+
+    private func read() -> [UInt8]? {
+        var query = Self.identity
+        query[kSecReturnData] = true
+        query[kSecMatchLimit] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data, data.count == 2 * Self.keyLength
+        else { return nil }
+        return Array(data)
+    }
+
+    private func write(_ bytes: [UInt8]) throws {
+        var add = Self.identity
+        add[kSecValueData] = Data(bytes)
+        var status = SecItemAdd(add as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(Self.identity as CFDictionary, [kSecValueData: Data(bytes)] as CFDictionary)
+        }
+        guard status == errSecSuccess else { throw PCKeyStoreError(status: status) }
     }
 }
 

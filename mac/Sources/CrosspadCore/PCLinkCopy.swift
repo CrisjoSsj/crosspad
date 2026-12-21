@@ -16,6 +16,8 @@ public enum PCLinkCopy {
         "La laptop ya no reconoce esta Mac. Elige Olvidar y vuelve a emparejarla."
     public static let badFrame =
         "La laptop envió algo que no se puede leer y se cerró la conexión. Actualiza Crosspad en los dos equipos."
+    public static let keyUnreadable =
+        "No se pudo leer la laptop guardada en el llavero. Desactiva y activa Crosspad y elige Permitir."
     public static let storeFailed =
         "No se pudo guardar la laptop en el llavero. Vuelve a emparejarla."
 }

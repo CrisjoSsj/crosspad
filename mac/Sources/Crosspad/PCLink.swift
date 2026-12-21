@@ -132,7 +132,8 @@ public final class PCLink: @unchecked Sendable {
                 setState(.looking)
                 lookOrConnect()
             } else {
-                setState(.stopped)
+                // Started only for a paired laptop, so the person said no to the keychain question.
+                stick(PCLinkCopy.keyUnreadable)
             }
         }
     }
@@ -140,6 +141,7 @@ public final class PCLink: @unchecked Sendable {
     public func stop() {
         queue.async { [self] in
             running = false
+            stuckProblem = nil
             pairing = false
             attemptStarted = false
             retryWork?.cancel()

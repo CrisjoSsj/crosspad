@@ -403,7 +403,7 @@ final class TabletDevice: SharedDevice {
             case .helperNotRunning: break
             }
         }
-        return TabletLinkChooser.missingStatus(for: mode, hasKey: TabletKeyStore.load() != nil)
+        return TabletLinkChooser.missingStatus(for: mode, hasKey: TabletKeyStore.hasKey)
     }
 
     private static func statusText(for error: Error, mode: TabletLinkMode) -> String {
@@ -420,7 +420,7 @@ final class TabletDevice: SharedDevice {
         case .protocolTooOld:
             return "Esta tablet no permite mouse y teclado por USB"
         default:
-            return TabletLinkChooser.missingStatus(for: mode, hasKey: TabletKeyStore.load() != nil)
+            return TabletLinkChooser.missingStatus(for: mode, hasKey: TabletKeyStore.hasKey)
         }
     }
 }

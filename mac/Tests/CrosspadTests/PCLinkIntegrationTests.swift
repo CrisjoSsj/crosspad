@@ -225,6 +225,16 @@ struct PCLinkIntegrationTests {
         #expect(world.store.load()?.main.computer == .mac)
     }
 
+    @Test("If the saved laptop cannot be read, the person is told what to do")
+    func unreadableStore() throws {
+        let box = Box()
+        let link = PCLink(store: PCMemoryStore(), callbacks: box.callbacks, browse: false)
+        link.start()
+        try waitUntil({ box.states.last == .attention(PCLinkCopy.keyUnreadable) })
+        link.stop()
+        try waitUntil({ box.states.last == .stopped })
+    }
+
     @Test("A placement change while connected is sent at once")
     func placementChangesWhileConnected() throws {
         let world = try World(script: .pairThenServe)
@@ -352,7 +362,6 @@ private struct World {
         store = PCMemoryStore()
         box = Box()
         link = PCLink(store: store, callbacks: box.callbacks, browse: false)
-        link.start()
     }
 
     func pairAndConnect() throws {

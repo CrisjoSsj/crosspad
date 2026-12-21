@@ -172,7 +172,7 @@ final class TabletConnector {
             let usb = try connectOverUSB(onEvent: onEvent, onLost: onLost) {
             return usb
         }
-        let hasKey = TabletKeyStore.load() != nil
+        let hasKey = TabletKeyStore.hasKey
         func devices() -> [AdbDevice] { (try? TabletLinks.devices(adb: adb)) ?? [] }
         func chooseAdb() -> TabletLinkChoice {
             TabletLinkChooser.choose(

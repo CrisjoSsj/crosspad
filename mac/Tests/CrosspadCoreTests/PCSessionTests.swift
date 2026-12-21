@@ -295,6 +295,21 @@ struct PCSessionTests {
         #expect(session.state == .paused)
     }
 
+    @Test("A locked Mac keeps the PC as main but refuses ENTER until it reports available again")
+    func lockedMacBlocksEnterUntilAvailable() {
+        var session = connectedPCMain()
+        #expect(session.handle(.desktopLocked(true), now: 0.05) == [.send(.availability(0))])
+        #expect(session.main == .pc)
+        #expect(session.handle(.peerEnter(edge: .left, height: 0x1000), now: 0.1).isEmpty)
+        #expect(session.state == .idle)
+        #expect(session.handle(.desktopLocked(false), now: 0.2) == [.send(.availability(1))])
+        #expect(session.handle(.peerEnter(edge: .left, height: 0x1000), now: 0.3) == [
+            .parkMacPointer(edge: .left, height: 0x1000),
+            .send(.entered),
+        ])
+        #expect(session.state == .active)
+    }
+
     @Test("Until settlement finishes, ENTER from the PC is ignored")
     func unsettledIgnoresEnter() {
         var session = connectedPCMain()

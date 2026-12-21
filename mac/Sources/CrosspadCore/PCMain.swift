@@ -180,13 +180,13 @@ public struct PCMainControl: Equatable, Sendable {
             sawRefuse = true
             actions.append(.send(.mainRefused(change: winner.change, reason: .needsPermission)))
             actions += adopt(fallback)
-        } else if wouldBeControlled(by: winner.computer), desktopLocked {
-            sawRefuse = true
-            actions.append(.send(.mainRefused(change: winner.change, reason: .desktopLocked)))
-            actions += adopt(PCMainChoice(change: winner.change, computer: .mac))
         } else {
             actions.append(.send(.mainOK(change: winner.change)))
             actions += adopt(winner)
+            // A lock does not undo the person's choice; the locked computer just refuses the cursor.
+            if desktopLocked, stored.computer != identity {
+                actions.append(.sendAvailability)
+            }
         }
         sentAnswer = true
         finishSettlementIfReady()

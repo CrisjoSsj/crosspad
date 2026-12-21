@@ -25,6 +25,7 @@ public enum PCSessionInput: Equatable, Sendable {
     case mainChanged(PCComputer)
     case mainChangePending(Bool)
     case settling(Bool)
+    case desktopLocked(Bool)
     case emergencyRelease
     case pointerMoved(dx: Int, buttonHeld: Bool)
     /// Mac cursor is at the edge facing the PC and a move pushed further out.
@@ -66,6 +67,7 @@ public struct PCSession: Sendable {
     private var heartbeat: LinkHeartbeat?
     private var escape: ReturnEscape
     private var pcAcceptsCursor = true
+    private var macLocked = false
 
     public init(
         enabled: Bool = true,
@@ -109,6 +111,8 @@ public struct PCSession: Sendable {
         case .settling(let settling):
             unsettled = settling
             return []
+        case .desktopLocked(let locked):
+            return setLocked(locked)
         case .mainChanged(let computer):
             return changeMain(computer)
         case .availability(let value):
@@ -184,7 +188,7 @@ public struct PCSession: Sendable {
     }
 
     private mutating func receiveEnter(edge: PCEdge, height: UInt16) -> [PCSessionAction] {
-        guard state == .idle, main == .pc, allowsPCControl, !pendingMainChange, !unsettled else { return [] }
+        guard state == .idle, main == .pc, allowsPCControl, !pendingMainChange, !unsettled, !macLocked else { return [] }
         lastHeight = height
         state = .active
         return [.parkMacPointer(edge: edge, height: height), .send(.entered)]
@@ -260,6 +264,17 @@ public struct PCSession: Sendable {
             state = .paused
         }
         return []
+    }
+
+    private mutating func setLocked(_ locked: Bool) -> [PCSessionAction] {
+        macLocked = locked
+        guard main == .pc, state != .offline, state != .off else { return [] }
+        if locked {
+            var actions = leaveIfAway(sendMessages: true)
+            actions.append(.send(.availability(0)))
+            return actions
+        }
+        return [.send(.availability(1))]
     }
 
     private mutating func changeMain(_ computer: PCComputer) -> [PCSessionAction] {

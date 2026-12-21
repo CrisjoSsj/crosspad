@@ -163,6 +163,35 @@ struct PCMainTests {
         #expect(!mac.isSettling)
     }
 
+    @Test("Settlement keeps the PC as main when the Mac is locked, and the Mac reports unavailable")
+    func settlementIgnoresLockedDesktop() {
+        var mac = PCMainControl(
+            identity: .mac,
+            stored: PCMainChoice(change: 2, computer: .pc),
+            allowsControlByPeer: true,
+            desktopLocked: true
+        )
+        var pc = PCMainControl(
+            identity: .pc,
+            stored: PCMainChoice(change: 2, computer: .pc),
+            allowsControlByPeer: true
+        )
+        _ = mac.afterWelcome(now: 0)
+        _ = pc.afterWelcome(now: 0)
+        let macActions = mac.receive(.main(change: 2, computer: .pc), now: 0.1)
+        let pcActions = pc.receive(.main(change: 2, computer: .pc), now: 0.1)
+        #expect(macActions.contains(.send(.mainOK(change: 2))))
+        #expect(!macActions.contains(.send(.mainRefused(change: 2, reason: .desktopLocked))))
+        #expect(macActions.contains(.sendAvailability))
+        #expect(pcActions.contains(.send(.mainOK(change: 2))))
+        _ = mac.receive(.mainOK(change: 2), now: 0.2)
+        _ = pc.receive(.mainOK(change: 2), now: 0.2)
+        #expect(mac.main == .pc)
+        #expect(pc.main == .pc)
+        #expect(!mac.isSettling)
+        #expect(!pc.isSettling)
+    }
+
     @Test("Without the other settlement answer in 3 seconds the link is lost")
     func settlementTimeoutLosesLink() {
         var mac = PCMainControl(identity: .mac, allowsControlByPeer: true)

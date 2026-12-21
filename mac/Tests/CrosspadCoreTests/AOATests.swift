@@ -75,6 +75,11 @@ struct HelperGreetingTests {
     func hello() {
         #expect(HelperCommand.hello.byte == 0x01)
     }
+
+    @Test("Goodbye tells the tablet the Mac is leaving the USB accessory link (byte 0x02)")
+    func goodbye() {
+        #expect(HelperCommand.goodbye.byte == 0x02)
+    }
 }
 
 @Suite("USB reset throttle")

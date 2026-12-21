@@ -10,9 +10,30 @@ mkdir -p "$OUT"
 sources=(
   "$HERE/src/app/crosspad/tablet/Playout.java"
   "$HERE/src/app/crosspad/tablet/InputFrames.java"
+  "$HERE/src/app/crosspad/tablet/EdgeEvents.java"
+  "$HERE/src/app/crosspad/tablet/AvailabilityValue.java"
+  "$HERE/src/app/crosspad/tablet/AccessibilityServices.java"
+  "$HERE/src/app/crosspad/tablet/LinkStatus.java"
+  "$HERE/src/app/crosspad/tablet/TileTap.java"
+  "$HERE/src/app/crosspad/tablet/HomeStatus.java"
+  "$HERE/src/app/crosspad/tablet/ServiceRecover.java"
   "$HERE/test/app/crosspad/tablet/PlayoutTest.java"
   "$HERE/test/app/crosspad/tablet/InputFramesTest.java"
+  "$HERE/test/app/crosspad/tablet/EdgeEventsTest.java"
+  "$HERE/test/app/crosspad/tablet/AvailabilityValueTest.java"
+  "$HERE/test/app/crosspad/tablet/AccessibilityServicesTest.java"
+  "$HERE/test/app/crosspad/tablet/LinkStatusTest.java"
+  "$HERE/test/app/crosspad/tablet/TileTapTest.java"
+  "$HERE/test/app/crosspad/tablet/HomeStatusTest.java"
+  "$HERE/test/app/crosspad/tablet/ServiceRecoverTest.java"
 )
 javac --release 17 -encoding UTF-8 -d "$OUT" "${sources[@]}"
 java -cp "$OUT" app.crosspad.tablet.PlayoutTest
 java -cp "$OUT" app.crosspad.tablet.InputFramesTest
+java -cp "$OUT" app.crosspad.tablet.EdgeEventsTest
+java -cp "$OUT" app.crosspad.tablet.AvailabilityValueTest
+java -cp "$OUT" app.crosspad.tablet.AccessibilityServicesTest
+java -cp "$OUT" app.crosspad.tablet.LinkStatusTest
+java -cp "$OUT" app.crosspad.tablet.TileTapTest
+java -cp "$OUT" app.crosspad.tablet.HomeStatusTest
+java -cp "$OUT" app.crosspad.tablet.ServiceRecoverTest

@@ -92,11 +92,12 @@ final class InputSession: @unchecked Sendable {
         awakeLock.withLock { awakeUntil = until }
     }
 
-    /// Pins the tablet pointer against its left edge (inside the strip), then steps just out of it,
+    /// Pins the tablet pointer against its return edge (inside the strip), then steps just out of it,
     /// which makes the strip report an exit that arms the way back.
-    func parkPointerAtLeftEdge() {
-        sendMouse(dx: -4000, dy: 0, buttons: [])
-        sendMouse(dx: 6, dy: 0, buttons: [])
+    func parkPointer(at returnEdge: TabletSide) {
+        for move in PointerParking.moves(onto: returnEdge) {
+            sendMouse(dx: move.dx, dy: move.dy, buttons: [])
+        }
     }
 
     func stop() {

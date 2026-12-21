@@ -72,6 +72,7 @@ public final class PCLink: @unchecked Sendable {
     private var wakeObserver: NSObjectProtocol?
     private var allowsPCControl = false
     private var pcEdgeFacingMac: PCEdge = .left
+    private var macDesktopWidth: UInt16 = 0
     private var ignoreNextPath = true
     private var connectTimeout: DispatchWorkItem?
 
@@ -188,6 +189,14 @@ public final class PCLink: @unchecked Sendable {
     public func setPCEdgeFacingMac(_ edge: PCEdge) {
         queue.async { [self] in
             pcEdgeFacingMac = edge
+        }
+    }
+
+    /// Width of the Mac desktop in MOVE units, including a device beyond the Mac.
+    public func setDesktopWidth(_ width: UInt16) {
+        queue.async { [self] in
+            macDesktopWidth = width
+            apply(driver?.sessionInput(.desktopWidth(width), now: now()) ?? [])
         }
     }
 
@@ -379,12 +388,14 @@ public final class PCLink: @unchecked Sendable {
     }
 
     private func makeDriver(mode: PCLinkDriver.Mode) -> PCLinkDriver {
-        PCLinkDriver(
+        var driver = PCLinkDriver(
             mode: mode,
             storedMain: peer?.main ?? PCMainChoice(change: 0, computer: .mac),
             allowsPCControl: allowsPCControl,
             pcEdgeFacingMac: pcEdgeFacingMac
         )
+        _ = driver.sessionInput(.desktopWidth(macDesktopWidth), now: now())
+        return driver
     }
 
     private func pairingMode() -> PCLinkDriver.Mode {

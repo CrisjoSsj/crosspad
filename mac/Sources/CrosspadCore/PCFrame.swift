@@ -43,7 +43,7 @@ public enum PCMessage: Equatable, Sendable {
     case buttons(UInt8)
     case scroll(vertical: Int16, horizontal: Int16)
     case keys([UInt8])
-    case entered
+    case entered(width: UInt16)
     case returned(height: UInt16)
     case availability(UInt8)
     case main(change: UInt32, computer: PCComputer)
@@ -110,8 +110,12 @@ public enum PCFrame {
         case .pairNonce(let nonce), .pairToken(let nonce), .pairCommit(let nonce), .pairReveal(let nonce):
             return nonce
         case .pairConfirmFromMac, .ping, .goodbyeFromMac, .pairConfirmFromPC, .paired,
-             .pong, .goodbyeFromPC, .leave, .entered:
+             .pong, .goodbyeFromPC, .leave:
             return []
+        case .entered(let width):
+            var bytes: [UInt8] = []
+            appendUInt16(width, to: &bytes)
+            return bytes
         case .placement(let edge):
             return [edge.rawValue]
         case .welcome(let version, let availability):
@@ -301,8 +305,8 @@ public struct PCFrameDecoder: Sendable {
             }
             return .welcome(version: uint16(payload, at: 0), availability: payload[2])
         case 0x81:
-            try expect(length, 0, type: type)
-            return .entered
+            try expect(length, 2, type: type)
+            return .entered(width: uint16(payload, at: 0))
         case 0x82:
             try expect(length, 2, type: type)
             return .returned(height: uint16(payload, at: 0))
@@ -341,7 +345,7 @@ public struct PCFrameDecoder: Sendable {
             allowed = length == 8
         case 0x30, 0x32:
             allowed = length == 5
-        case 0x82:
+        case 0x81, 0x82:
             allowed = length == 2
         default:
             allowed = length == 0

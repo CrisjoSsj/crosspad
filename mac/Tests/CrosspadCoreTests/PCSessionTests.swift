@@ -18,7 +18,7 @@ struct PCSessionTests {
     private func remoteEntered() -> PCSession {
         var session = connectedMacMain()
         _ = session.handle(.macPointerPushedEdge(height: 0x8000), now: 0.1)
-        _ = session.handle(.entered, now: 0.2)
+        _ = session.handle(.entered(width: 1920), now: 0.2)
         return session
     }
 
@@ -80,7 +80,7 @@ struct PCSessionTests {
     func enteredCancelsTimeout() {
         var session = connectedMacMain()
         _ = session.handle(.macPointerPushedEdge(height: 0x8000), now: 0.1)
-        #expect(session.handle(.entered, now: 0.2).isEmpty)
+        #expect(session.handle(.entered(width: 1920), now: 0.2).isEmpty)
         #expect(session.handle(.tick, now: 2).contains(.send(.ping)) || session.handle(.tick, now: 2).isEmpty)
         #expect(session.state == .remote(entered: true))
     }
@@ -173,12 +173,37 @@ struct PCSessionTests {
         #expect(session.state == .idle)
     }
 
+    @Test("A wide PC desktop makes the long push longer than 4000")
+    func wideDesktopLengthensLongPush() {
+        var session = connectedMacMain()
+        _ = session.handle(.macPointerPushedEdge(height: 0x8000), now: 0.1)
+        _ = session.handle(.entered(width: 5000), now: 0.2)
+        #expect(session.handle(.pointerMoved(dx: -4001, buttonHeld: false), now: 0.3).isEmpty)
+        #expect(session.handle(.pointerMoved(dx: -1999, buttonHeld: false), now: 0.4).isEmpty)
+        #expect(session.handle(.pointerMoved(dx: -1, buttonHeld: false), now: 0.5) == [
+            .releaseHeldInput,
+            .releaseMac(height: nil),
+            .send(.leave),
+        ])
+        #expect(session.state == .idle)
+    }
+
+    @Test("When the Mac receives the cursor it sends its own desktop width in ENTERED")
+    func macSendsDesktopWidthInEntered() {
+        var session = connectedPCMain()
+        _ = session.handle(.desktopWidth(3840), now: 0.05)
+        #expect(session.handle(.peerEnter(edge: .left, height: 0x4000), now: 0.1) == [
+            .parkMacPointer(edge: .left, height: 0x4000),
+            .send(.entered(width: 3840)),
+        ])
+    }
+
     @Test("As the other computer, ENTER places the Mac pointer and answers ENTERED")
     func pcMainEnterMakesMacActive() {
         var session = connectedPCMain()
         #expect(session.handle(.peerEnter(edge: .left, height: 0x4000), now: 0.1) == [
             .parkMacPointer(edge: .left, height: 0x4000),
-            .send(.entered),
+            .send(.entered(width: 0)),
         ])
         #expect(session.state == .active)
     }
@@ -240,6 +265,17 @@ struct PCSessionTests {
         #expect(session.state == .paused)
     }
 
+    @Test("AVAILABILITY can drop and return often, as when an administrator window comes and goes")
+    func availabilityCanFlicker() {
+        var session = connectedMacMain()
+        #expect(session.handle(.availability(0), now: 0.2).isEmpty)
+        #expect(session.state == .paused)
+        #expect(session.handle(.availability(1), now: 0.3).isEmpty)
+        #expect(session.state == .idle)
+        #expect(session.handle(.availability(0), now: 0.4).isEmpty)
+        #expect(session.state == .paused)
+    }
+
     @Test("Changing the main one while the Mac is being controlled gives the cursor back")
     func mainChangeWhileActive() {
         var session = macBeingControlled()
@@ -282,7 +318,7 @@ struct PCSessionTests {
         #expect(session.state == .idle)
         #expect(session.handle(.peerEnter(edge: .left, height: 0x1000), now: 0.4) == [
             .parkMacPointer(edge: .left, height: 0x1000),
-            .send(.entered),
+            .send(.entered(width: 0)),
         ])
     }
 
@@ -305,7 +341,7 @@ struct PCSessionTests {
         #expect(session.handle(.desktopLocked(false), now: 0.2) == [.send(.availability(1))])
         #expect(session.handle(.peerEnter(edge: .left, height: 0x1000), now: 0.3) == [
             .parkMacPointer(edge: .left, height: 0x1000),
-            .send(.entered),
+            .send(.entered(width: 0)),
         ])
         #expect(session.state == .active)
     }

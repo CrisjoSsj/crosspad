@@ -52,6 +52,25 @@ struct ReturnEscapeTests {
         #expect(!afterReset)
     }
 
+    @Test("A wider desktop raises the long-push distance above the tablet parking distance")
+    func widerDesktopRaisesDistance() {
+        var escape = ReturnEscape(returnEdge: .left, distance: ReturnEscape.distance(forDesktopWidth: 5000))
+        let atTabletParking = escape.moved(dx: -4001, buttonHeld: false)
+        let atDesktop = escape.moved(dx: -1999, buttonHeld: false)
+        let pastDesktop = escape.moved(dx: -1, buttonHeld: false)
+        #expect(!atTabletParking)
+        #expect(!atDesktop)
+        #expect(pastDesktop)
+    }
+
+    @Test("The long-push distance is the larger of 4000 and the desktop width plus 1000")
+    func distanceUsesWidthPlusMargin() {
+        #expect(ReturnEscape.distance(forDesktopWidth: 1920) == 4000)
+        #expect(ReturnEscape.distance(forDesktopWidth: 3000) == 4000)
+        #expect(ReturnEscape.distance(forDesktopWidth: 3001) == 4001)
+        #expect(ReturnEscape.distance(forDesktopWidth: 5000) == 6000)
+    }
+
     @Test("A strip event or a new crossing resets the count")
     func stripOrCrossingResets() {
         var escape = ReturnEscape(returnEdge: .left)

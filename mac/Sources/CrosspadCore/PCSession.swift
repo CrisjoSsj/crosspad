@@ -18,7 +18,9 @@ public enum PCSessionInput: Equatable, Sendable {
     case turnedOn
     case macPointerPushedEdge(height: UInt16)
     case peerEnter(edge: PCEdge, height: UInt16)
-    case entered
+    case entered(width: UInt16)
+    /// Width of the Mac desktop in MOVE units, including a device beyond the Mac.
+    case desktopWidth(UInt16)
     case returned(height: UInt16)
     case availability(UInt8)
     case incoming(PCMessage)
@@ -68,6 +70,7 @@ public struct PCSession: Sendable {
     private var escape: ReturnEscape
     private var pcAcceptsCursor = true
     private var macLocked = false
+    private var macDesktopWidth: UInt16 = 0
 
     public init(
         enabled: Bool = true,
@@ -119,8 +122,11 @@ public struct PCSession: Sendable {
             return receiveAvailability(value)
         case .macPointerPushedEdge(let height):
             return pushOut(height: height, now: now)
-        case .entered:
-            return receiveEntered()
+        case .entered(let width):
+            return receiveEntered(width: width)
+        case .desktopWidth(let width):
+            macDesktopWidth = width
+            return []
         case .returned(let height):
             return receiveReturn(height)
         case .peerEnter(let edge, let height):
@@ -166,15 +172,19 @@ public struct PCSession: Sendable {
         guard state == .idle, main == .mac, !pendingMainChange, !unsettled, pcAcceptsCursor else { return [] }
         lastHeight = height
         enterSentAt = now
-        escape.reset()
+        escape = ReturnEscape(returnEdge: returnEdge.returnEdge)
         state = .remote(entered: false)
         return [.captureMac, .send(.enter(edge: peerEdge, height: height))]
     }
 
-    private mutating func receiveEntered() -> [PCSessionAction] {
+    private mutating func receiveEntered(width: UInt16) -> [PCSessionAction] {
         guard case .remote(entered: false) = state else { return [] }
         state = .remote(entered: true)
         enterSentAt = nil
+        escape = ReturnEscape(
+            returnEdge: returnEdge.returnEdge,
+            distance: ReturnEscape.distance(forDesktopWidth: width)
+        )
         return []
     }
 
@@ -191,7 +201,7 @@ public struct PCSession: Sendable {
         guard state == .idle, main == .pc, allowsPCControl, !pendingMainChange, !unsettled, !macLocked else { return [] }
         lastHeight = height
         state = .active
-        return [.parkMacPointer(edge: edge, height: height), .send(.entered)]
+        return [.parkMacPointer(edge: edge, height: height), .send(.entered(width: macDesktopWidth))]
     }
 
     private mutating func receiveIncoming(_ message: PCMessage, now: TimeInterval) -> [PCSessionAction] {
@@ -236,8 +246,8 @@ public struct PCSession: Sendable {
             return [.applyKeys(report)]
         case .enter(let edge, let height):
             return receiveEnter(edge: edge, height: height)
-        case .entered:
-            return receiveEntered()
+        case .entered(let width):
+            return receiveEntered(width: width)
         case .returned(let height):
             return receiveReturn(height)
         case .availability(let value):
@@ -256,7 +266,7 @@ public struct PCSession: Sendable {
             return []
         }
         if case .remote = state {
-            var actions = leaveRemote(sendLeave: true)
+            let actions = leaveRemote(sendLeave: true)
             state = .paused
             return actions
         }

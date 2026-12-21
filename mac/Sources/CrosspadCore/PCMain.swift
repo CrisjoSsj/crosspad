@@ -216,7 +216,7 @@ public struct PCMainControl: Equatable, Sendable {
             receivedAnswer = true
             sawRefuse = true
             settlementNumber = change
-            var actions = adopt(PCMainChoice(change: change, computer: .mac))
+            let actions = adopt(PCMainChoice(change: change, computer: .mac))
             finishSettlementIfReady()
             return actions
         }

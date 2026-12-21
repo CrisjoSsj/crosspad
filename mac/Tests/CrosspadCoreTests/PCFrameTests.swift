@@ -23,6 +23,7 @@ struct PCFrameTests {
         #expect(hex(PCFrame.encode(.scroll(vertical: -120, horizontal: 0))) == "140004ff880000")
         #expect(hex(PCFrame.encode(.keys([0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]))) == "1500080200040000000000")
         #expect(hex(PCFrame.encode(.leave)) == "110000")
+        #expect(hex(PCFrame.encode(.entered(width: 1920))) == "8100020780")
         #expect(hex(PCFrame.encode(.returned(height: 0))) == "8200020000")
         #expect(hex(PCFrame.encode(.main(change: 7, computer: .pc))) == "3000050000000701")
         #expect(hex(PCFrame.encode(.mainOK(change: 7))) == "31000400000007")
@@ -40,6 +41,7 @@ struct PCFrameTests {
                 + bytes("140004ff880000")
                 + bytes("1500080200040000000000")
                 + bytes("110000")
+                + bytes("8100020780")
                 + bytes("8200020000")
                 + bytes("3000050000000701")
                 + bytes("31000400000007")
@@ -53,6 +55,7 @@ struct PCFrameTests {
             .scroll(vertical: -120, horizontal: 0),
             .keys([0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]),
             .leave,
+            .entered(width: 1920),
             .returned(height: 0),
             .main(change: 7, computer: .pc),
             .mainOK(change: 7),
@@ -88,7 +91,7 @@ struct PCFrameTests {
             .buttons(0x1F),
             .scroll(vertical: 1, horizontal: -1),
             .keys([UInt8](repeating: 0, count: 8)),
-            .entered,
+            .entered(width: 1920),
             .returned(height: 65535),
             .availability(0),
             .main(change: 0, computer: .mac),
@@ -155,6 +158,10 @@ struct PCFrameTests {
         var decoder = PCFrameDecoder()
         #expect(throws: PCFrameDecoder.DecodeError.wrongLength(type: 0x10, length: 0)) {
             try decoder.feed([0x10, 0x00, 0x00])
+        }
+        var entered = PCFrameDecoder()
+        #expect(throws: PCFrameDecoder.DecodeError.wrongLength(type: 0x81, length: 0)) {
+            try entered.feed([0x81, 0x00, 0x00])
         }
         var keys = PCFrameDecoder()
         #expect(throws: PCFrameDecoder.DecodeError.wrongLength(type: 0x15, length: 7)) {

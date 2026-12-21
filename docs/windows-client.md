@@ -273,4 +273,25 @@ Clipboard, file drag, typing with the other computer's layout, several paired Ma
 
 ## Spike answers
 
-_To be filled in by the Windows agent._
+Measured on one Windows 11 laptop (build 26300), one built-in screen of 1920 × 1080 at 125 % scaling, with throwaway C# probes calling the same Win32 functions the Rust app will call. The probes are not in the repository.
+
+| Question | Answer | Evidence |
+| --- | --- | --- |
+| Absolute moves with display scaling | Exact, once the process is per-monitor DPI aware (v2). Normalise with `ceil(p × 65536 / size)` over the virtual desktop and `MOUSEEVENTF_VIRTUALDESK`. Without DPI awareness Windows reports 1536 × 864 instead of 1920 × 1080. | 7 targets including all four corners and both side edges, and 200 "position + delta" moves: 0 px error. |
+| Absolute moves with two monitors | **Not checked**: the laptop has one screen. Check it in slice 3 with a second monitor. | — |
+| Do injected keys repeat when held | **No.** Crosspad repeats the last key itself, with the delay and speed set in Windows (`SPI_GETKEYBOARDDELAY`, `SPI_GETKEYBOARDSPEED`). | F13 injected and held 1.5 s: one key-down event, seen by a pass-through low-level hook. |
+| Scan codes and the extended flag | Work as expected: `0x4D` gives right arrow with the flag and keypad 6 without; `0x1D` gives right Ctrl with it and left Ctrl without. | Virtual keys reported by the hook. |
+| Administrator prompt (UAC) | `SendInput` fails with error 5, `GetCursorPos` fails, and low-level hooks receive nothing while the secure desktop is up. `EVENT_SYSTEM_DESKTOPSWITCH` (`SetWinEventHook`) fires when it opens and closes, so the app can react without polling. | Measured while a real UAC prompt was open. |
+| Lock screen | `WM_WTSSESSION_CHANGE` brings `WTS_SESSION_LOCK` and `WTS_SESSION_UNLOCK`, and the desktop-switch event fires around both. `SendInput` while locked was not measured separately; it is expected to fail as with UAC, because both use a secure desktop. Either way the app gives the cursor back on the lock event. | Session and desktop-switch events in the log. |
+| Administrator window in front (not a prompt) | `SendInput` returns success but the input does not reach that window (UIPI drops it silently), and low-level hooks see none of the person's keys or mouse while it has the focus. In `remote`, the PC's own input then goes to that window, not to the Mac. In slice 6 treat the foreground window becoming elevated (`EVENT_SYSTEM_FOREGROUND`, then the token's elevation) as a way back from `remote`, and from `active` too. | Typing and moving over an elevated PowerShell for about 14 s: 0 events in the hooks. |
+| Hooks swallow input while another app has the focus | Yes. Returning 1 from the hook stops the cursor; the slowest hook call took 0.024 ms. | 480 physical mouse moves swallowed, the cursor stayed still. |
+| Firewall prompt | Appears when the listener opens. **On Windows 11 it cannot be limited to private networks**: it asks about public and private networks together, with only _Permitir_ and _Cancelar_. _Cancelar_ adds inbound Block rules for the program. The laptop's Wi-Fi was marked as a Public network. See "Correction" below. | Screenshot of the prompt, and the rules it left. |
+| Can another computer reach the port | **Not checked**: no other computer on that network answered, and the prompt was cancelled. Check it in slice 3 with the probe on another computer. | — |
+
+### Correction to this plan
+
+"Ask only for private networks" cannot be done with the Windows 11 prompt. Proposal for slice 3: the pairing dialog explains, before listening, that Windows will ask, and that the network must be marked as private in Windows Settings. If the current network is public (`INetworkListManager`), the dialog says so and links to the setting instead of listening. The app never adds firewall rules itself.
+
+### Question for the Mac side
+
+The long push back of 4000 units suits the tablet, but a Mac with two wide displays side by side can be wider than 4000 points. A single fast push home across both would give the PC its cursor back before the Mac edge. Suggestion: the Mac sends the width of its desktop in PLACEMENT, and the threshold is the larger of 4000 and that width.

@@ -10,7 +10,7 @@ final class ArrangementSession {
     var displays: [ArrangementDisplay] = []
     var devices: [ArrangementDevice] = []
     var arrangement: DeviceArrangement
-    var onPlacementChange: ((DevicePlacement) -> Void)?
+    var onPlacementChange: ((String, DevicePlacement) -> Void)?
     var onDone: (() -> Void)?
 
     init(arrangement: DeviceArrangement) {
@@ -19,8 +19,8 @@ final class ArrangementSession {
 
     func apply(_ moved: DeviceArrangement) {
         arrangement = moved
-        if let stored = moved.devices.first(where: { $0.id == MacCrossing.tabletID })?.placement {
-            onPlacementChange?(stored)
+        if let stored = moved.devices.first(where: { $0.id == MacCrossing.tabletID }) {
+            onPlacementChange?(stored.id, stored.placement)
         }
     }
 

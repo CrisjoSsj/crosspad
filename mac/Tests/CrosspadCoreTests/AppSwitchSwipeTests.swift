@@ -31,12 +31,19 @@ struct AppSwitchSwipeTests {
         #expect(AppSwitchSwipe.direction(motion: 1, phase: 4, progress: -0.05) == nil)
     }
 
-    @Test("A finished vertical swipe toggles all apps, like Mission Control opens and closes")
-    func verticalTogglesRecents() {
-        #expect(AppSwitchSwipe.gesture(motion: 2, phase: 4, progress: 0.6) == .toggleRecents)
+    // Measured: fingers up end with negative progress (-0.37, -0.42) and fingers down with positive.
+    @Test("Fingers up show all apps and fingers down go to the home screen")
+    func verticalSwipes() {
         #expect(AppSwitchSwipe.gesture(motion: 2, phase: 4, progress: -0.43) == .toggleRecents)
+        #expect(AppSwitchSwipe.gesture(motion: 2, phase: 4, progress: 0.6) == .home)
+    }
+
+    @Test("An unfinished or tiny vertical swipe does nothing")
+    func verticalNeedsAFullSwipe() {
         #expect(AppSwitchSwipe.gesture(motion: 2, phase: 2, progress: 0.6) == nil)
+        #expect(AppSwitchSwipe.gesture(motion: 2, phase: 2, progress: -0.6) == nil)
         #expect(AppSwitchSwipe.gesture(motion: 2, phase: 4, progress: 0.05) == nil)
+        #expect(AppSwitchSwipe.gesture(motion: 2, phase: 4, progress: -0.05) == nil)
     }
 
     @Test("A finished horizontal swipe is an app switch in the gesture reading")
@@ -49,5 +56,6 @@ struct AppSwitchSwipeTests {
         #expect(HelperCommand.switchApp(.next).byte == 0x21)
         #expect(HelperCommand.switchApp(.previous).byte == 0x22)
         #expect(HelperCommand.toggleRecents.byte == 0x23)
+        #expect(HelperCommand.home.byte == 0x24)
     }
 }

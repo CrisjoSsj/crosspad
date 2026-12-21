@@ -3,26 +3,18 @@ import ApplicationServices
 import CrosspadArrange
 import CrosspadCore
 
-/// Wires the bridge state machine to the event tap, the cursor and the tablet connection.
+/// Owns what every shared device uses: the tap, the Mac cursor, the arrangement, the menu,
+/// the on/off switch, Control Center, and which device has the cursor now.
 @MainActor
-final class AppController: InputTapDelegate {
-    private static let reconnectDelay: Duration = .seconds(3)
-    /// How often automatic mode looks for a cable that appeared while on Wi-Fi.
-    private static let cableWatchInterval: Duration = .seconds(2)
-    private static let armTimeout: Duration = .milliseconds(1500)
-    /// Within this many points of the crossing edge the tablet radio is woken ahead of time.
+final class AppController: InputTapDelegate, SharedDeviceHost {
+    /// Within this many points of the crossing edge a device may wake its link ahead of time.
     private static let wakeDistance = 150.0
-    private static let awakeNearEdge = 2.0
-    private static let awakeAfterReturn = 5.0
 
-    private let adb: Adb
     private let tap = InputTap()
     private let cursor = CursorControl()
     private let preferences = Preferences()
-    private var clipboard = ClipboardSync()
     private let status: StatusMenu
     private let sharingNotifications = SharingNotifications()
-    private var bridge: Bridge
     private var macEdge: MacEdge
     private var arrangement: DeviceArrangement
     private let arrangeSession: ArrangementSession
@@ -30,30 +22,25 @@ final class AppController: InputTapDelegate {
     /// Display and side the pointer left on the current crossing, so the cursor returns there.
     private var crossingDisplay: CGRect?
     private var crossingSide: TabletSide?
-    private var connection: TabletConnection?
-    private var armTimer: Task<Void, Never>?
-    private var reconnectTask: Task<Void, Never>?
-    private var cableWatchTask: Task<Void, Never>?
-    /// Identifies the current connection attempt so late callbacks from an old one are ignored.
-    private var generation = 0
-    private var connecting = false
-    /// Edge loss while scrcpy or the input server is still starting; applied when the attempt ends.
-    private var pendingLoss = PendingLinkLoss()
-    /// Counts a silent push toward the return edge when the strip does not answer.
-    private var returnEscape: ReturnEscape?
+    private var cursorOwner = CursorOwner()
+    private var devices: [String: any SharedDevice] = [:]
+    private let tablet: TabletDevice
+
+    var macHasCursor: Bool { cursorOwner.holder == nil && preferences.isEnabled }
 
     init(adb: Adb) {
-        self.adb = adb
-        bridge = Bridge(enabled: preferences.isEnabled)
         let displays = AppController.displayBounds()
         macEdge = MacEdge(displays: displays)
-        arrangement = AppController.arrangement(displays: displays, placement: preferences.tabletPlacement)
+        tablet = TabletDevice(adb: adb, preferences: preferences)
+        arrangement = DeviceArrangement(displays: displays, devices: [tablet.arrangedDevice])
         arrangeSession = ArrangementSession(arrangement: arrangement)
         arrangeWindow = ArrangementWindowController(session: arrangeSession)
         status = StatusMenu(
             speed: preferences.pointerSpeed, commandRole: preferences.commandRole,
             smoothness: preferences.wifiSmoothness, enabled: preferences.isEnabled,
             linkMode: preferences.linkMode)
+        tablet.attach(host: self)
+        devices[tablet.id] = tablet
         tap.delegate = self
         tap.speed = preferences.pointerSpeed
         tap.commandRole = preferences.commandRole
@@ -66,8 +53,9 @@ final class AppController: InputTapDelegate {
         status.onArrange = { [weak self] in
             self?.openArrangeWindow()
         }
-        arrangeSession.onPlacementChange = { [weak self] placement in
-            self?.applyPlacement(placement)
+        arrangeSession.onPlacementChange = { [weak self] id, placement in
+            self?.devices[id]?.applyPlacement(placement)
+            self?.rebuildArrangement()
         }
         status.onSpeedChange = { [weak self] speed in
             self?.preferences.pointerSpeed = speed
@@ -80,7 +68,7 @@ final class AppController: InputTapDelegate {
         status.onSmoothnessChange = { [weak self] smoothness in
             guard let self else { return }
             preferences.wifiSmoothness = smoothness
-            connection?.setSmoothness(smoothness)
+            tablet.setSmoothness(smoothness)
         }
         status.onLinkModeChange = { [weak self] mode in
             self?.setLinkMode(mode)
@@ -89,7 +77,7 @@ final class AppController: InputTapDelegate {
 
     func start() {
         sharingNotifications.start()
-        sharingNotifications.publish(isOn: bridge.state != .off)
+        sharingNotifications.publish(isOn: preferences.isEnabled)
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -98,27 +86,61 @@ final class AppController: InputTapDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.connection?.noteSystemWake() }
+            MainActor.assumeIsolated { self?.tablet.noteSystemWake() }
         }
         installTap(prompt: true)
-        startCableWatch()
+        tablet.startCableWatch()
     }
 
     func shutdown() {
-        if case .remote = bridge.state {
-            endRemote()
-            cursor.release(at: nil)
+        if let holder = cursorOwner.holder, let device = devices[holder] {
+            device.emergencyRelease()
+            bringCursorHome(from: device, height: nil)
         }
         tap.forwarding = false
-        cableWatchTask?.cancel()
-        connection?.stop()
+        tablet.shutdown()
         sharingNotifications.publishOff()
     }
 
-    // MARK: Startup and links
+    // MARK: SharedDeviceHost
+
+    func deviceWantsCursor(_ device: any SharedDevice, on side: TabletSide, at height: Double) -> Bool {
+        guard cursorOwner.take(device.id) == .taken else { return false }
+        cursor.capture()
+        tap.forwarding = true
+        return true
+    }
+
+    func deviceGaveCursorBack(_ device: any SharedDevice, at height: Double?) {
+        bringCursorHome(from: device, height: height)
+    }
+
+    func deviceDidChange(_ device: any SharedDevice) {
+        rebuildArrangement()
+        refreshArrangeWindow()
+    }
+
+    func showStatus(_ text: String) {
+        status.show(text)
+    }
+
+    func setSharingIndicator(_ enabled: Bool) {
+        status.setSharingEnabled(enabled)
+        sharingNotifications.publish(isOn: enabled)
+    }
+
+    func setInputMode(typesText: Bool, touchpad: Bool) {
+        tap.typesText = typesText
+        tap.usesTouchpadScroll = touchpad
+    }
+
+    func stopForwarding() {
+        tap.forwarding = false
+    }
+
+    // MARK: Startup
 
     private func installTap(prompt: Bool) {
-        // Value of kAXTrustedCheckOptionPrompt; the global itself is not concurrency-safe in Swift 6.
         let options = ["AXTrustedCheckOptionPrompt": prompt] as CFDictionary
         guard AXIsProcessTrustedWithOptions(options), tap.install() else {
             status.show("Falta el permiso de Accesibilidad para Crosspad")
@@ -129,263 +151,27 @@ final class AppController: InputTapDelegate {
             return
         }
         Log.app.notice("Event tap installed")
-        if bridge.state == .off {
-            showState()
-        } else {
-            connect()
-        }
+        tablet.start()
     }
-
-    private func connect() {
-        guard bridge.state != .off, !connecting, connection == nil else { return }
-        connecting = true
-        generation += 1
-        pendingLoss.reset()
-        let attempt = generation
-        status.show("Buscando la tablet…")
-        let adb = self.adb
-        let lastWirelessAddress = preferences.lastWirelessAddress
-        let lastWirelessSerial = preferences.lastWirelessSerial
-        let smoothness = preferences.wifiSmoothness
-        let mode = preferences.linkMode
-        Task.detached { [weak self] in
-            let lost: @Sendable (String) -> Void = { reason in
-                DispatchQueue.main.async { self?.linkLost(reason, attempt: attempt) }
-            }
-            let onEvent: @Sendable (HelperEvent) -> Void = { event in
-                DispatchQueue.main.async { self?.handleHelper(event, attempt: attempt) }
-            }
-            do {
-                let connection = try Self.connect(
-                    mode: mode, adb: adb, lastWirelessAddress: lastWirelessAddress,
-                    lastWirelessSerial: lastWirelessSerial, smoothness: smoothness,
-                    onEvent: onEvent, onLost: lost,
-                    onClipboard: { text in DispatchQueue.main.async { self?.tabletCopied(text) } })
-                DispatchQueue.main.async { self?.connected(connection, attempt: attempt) }
-            } catch {
-                DispatchQueue.main.async { self?.connectFailed(error, attempt: attempt) }
-            }
-        }
-    }
-
-    /// Opens exactly one link for the chosen mode. Wi-Fi only never touches USB accessory mode.
-    nonisolated private static func connect(
-        mode: TabletLinkMode, adb: Adb, lastWirelessAddress: String?, lastWirelessSerial: String?,
-        smoothness: WifiSmoothness,
-        onEvent: @escaping @Sendable (HelperEvent) -> Void, onLost: @escaping @Sendable (String) -> Void,
-        onClipboard: @escaping @Sendable (String) -> Void
-    ) throws -> TabletConnection {
-        // Decided without asking adb: running it would start its server, which takes the cable.
-        let cablePresent = mode != .wifiOnly && UsbAccessoryConnection.cableTabletPresent()
-        if TabletLinkChooser.choose(
-            mode: mode, cablePresent: cablePresent, devices: [], preferredWireless: nil) == .usbAccessory,
-            let usb = try connectOverUSB(onEvent: onEvent, onLost: onLost) {
-            return usb
-        }
-        // No cable, or adb already holds it.
-        func chooseAdb() -> TabletLinkChoice {
-            TabletLinkChooser.choose(
-                mode: mode, cablePresent: false, devices: (try? TabletLinks.devices(adb: adb)) ?? [],
-                preferredWireless: lastWirelessSerial)
-        }
-        var choice = chooseAdb()
-        if choice == .unavailable, mode != .cableOnly {
-            TabletLinks.reconnectKnownWireless(
-                adb: adb, serial: lastWirelessSerial, address: lastWirelessAddress)
-            choice = chooseAdb()
-        }
-        guard case .adb(let serial) = choice else { throw TabletLinksError.noTablet }
-        return try connectOverAdb(
-            adb: adb, serial: serial, smoothness: smoothness,
-            onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
-    }
-
-    /// USB accessory first: it needs no developer options. Nil when there is no USB tablet, or when
-    /// adb holds it (developers with USB debugging on), so the adb path is tried instead.
-    nonisolated private static func connectOverUSB(
-        onEvent: @escaping @Sendable (HelperEvent) -> Void, onLost: @escaping @Sendable (String) -> Void
-    ) throws -> TabletConnection? {
-        let usb = UsbAccessoryConnection()
-        do {
-            try usb.start(onEvent: onEvent, onLost: onLost)
-            return usb
-        } catch let error as UsbAccessoryError where error == .noTablet || error == .busy {
-            Log.app.notice("USB accessory not used: \(error.description, privacy: .public)")
-            usb.stop()
-            return nil
-        } catch {
-            usb.stop()
-            throw error
-        }
-    }
-
-    nonisolated private static func connectOverAdb(
-        adb: Adb, serial: String, smoothness: WifiSmoothness,
-        onEvent: @escaping @Sendable (HelperEvent) -> Void, onLost: @escaping @Sendable (String) -> Void,
-        onClipboard: @escaping @Sendable (String) -> Void
-    ) throws -> TabletConnection {
-        let links = TabletLinks(adb: adb, serial: serial)
-        do {
-            try links.edge.start(onEvent: onEvent, onLost: onLost)
-            try links.scrcpy.start(onClipboard: onClipboard, onLost: onLost)
-            try links.input.start(
-                bufferMillis: InputFrame.bufferMillis(forSerial: serial, smoothness: smoothness), onLost: onLost)
-            links.readModel()
-            return links
-        } catch {
-            links.stop()
-            throw error
-        }
-    }
-
-    private func connected(_ connection: TabletConnection, attempt: Int) {
-        guard attempt == generation else {
-            Task.detached { connection.stop() }
-            return
-        }
-        connecting = false
-        self.connection = connection
-        tap.typesText = connection.typesText
-        tap.usesTouchpadScroll = connection.supportsTouchpad
-        if let links = connection as? TabletLinks, links.isWireless {
-            preferences.lastWirelessSerial = links.serial
-            if links.serial.contains(":") {
-                preferences.lastWirelessAddress = links.serial
-            }
-        }
-        Log.app.notice("Tablet connected over \(connection.summary, privacy: .public)")
-        if let name = connection.deviceName {
-            preferences.tabletName = name
-        }
-        connection.send(tabletSide.returnStripCommand)
-        refreshArrangeWindow()
-        if let reason = pendingLoss.reason {
-            linkLost(reason, attempt: attempt)
-            return
-        }
-        handle(.linksUp)
-    }
-
-    private func connectFailed(_ error: Error, attempt: Int) {
-        guard attempt == generation else { return }
-        connecting = false
-        Log.app.error("Connection failed: \(String(describing: error), privacy: .public)")
-        status.show(Self.statusText(for: error, mode: preferences.linkMode))
-        refreshArrangeWindow()
-        scheduleReconnect()
-    }
-
-    /// What the person can do about it, in the menu bar.
-    private static func statusText(for error: Error, mode: TabletLinkMode) -> String {
-        switch error as? UsbAccessoryError {
-        case .helperNotAnswering:
-            "Abre Crosspad en la tablet y acepta el aviso del accesorio USB"
-        case .protocolTooOld:
-            "Esta tablet no permite mouse y teclado por USB"
-        default:
-            TabletLinkChooser.missingStatus(for: mode)
-        }
-    }
-
-    private func linkLost(_ reason: String, attempt: Int) {
-        guard attempt == generation else { return }
-        guard let old = connection else {
-            pendingLoss.record(reason)
-            return
-        }
-        Log.app.error("Link lost: \(reason, privacy: .public)")
-        handle(.linkLost)
-        connection = nil
-        generation += 1
-        Task.detached {
-            old.stop()
-        }
-        status.show("Sin conexión con la tablet. Reintentando…")
-        refreshArrangeWindow()
-        scheduleReconnect()
-    }
-
-    private func scheduleReconnect() {
-        reconnectTask?.cancel()
-        reconnectTask = Task { [weak self] in
-            try? await Task.sleep(for: AppController.reconnectDelay)
-            guard !Task.isCancelled else { return }
-            self?.connect()
-        }
-    }
-
-    /// Drops the current attempt so a late callback cannot revive it or change the status text.
-    private func stopLink() {
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        generation += 1
-        connecting = false
-        pendingLoss.reset()
-        let old = connection
-        connection = nil
-        if let old {
-            Task.detached { old.stop() }
-        }
-        refreshArrangeWindow()
-    }
-
-    // MARK: Sharing and arrangement
 
     private func setSharingEnabled(_ enabled: Bool) {
         preferences.isEnabled = enabled
-        handle(enabled ? .turnedOn : .turnedOff)
+        for device in devices.values {
+            device.setSharingEnabled(enabled)
+        }
+        if !enabled, let holder = cursorOwner.holder {
+            _ = cursorOwner.switchedOff(holder)
+            tap.forwarding = false
+            cursor.release(at: nil)
+        }
         refreshArrangeWindow()
     }
 
-    /// Changing the menu choice drops the current link so nothing reconnects with the old mode.
     private func setLinkMode(_ mode: TabletLinkMode) {
         guard mode != preferences.linkMode else { return }
-        preferences.linkMode = mode
         status.mark(linkMode: mode)
-        if case .remote = bridge.state {
-            handle(.emergencyRelease)
-        }
-        if bridge.state != .off, bridge.state != .offline {
-            handle(.linkLost)
-        }
-        stopLink()
-        if bridge.state != .off {
-            connect()
-        }
+        tablet.setLinkMode(mode)
         refreshArrangeWindow()
-    }
-
-    private func startCableWatch() {
-        cableWatchTask?.cancel()
-        cableWatchTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: AppController.cableWatchInterval)
-                guard !Task.isCancelled else { return }
-                self?.moveToCableIfIdle()
-            }
-        }
-    }
-
-    /// Automatic mode takes the cable only while the Mac has the cursor, never mid-crossing.
-    private func moveToCableIfIdle() {
-        // Looking for USB devices costs; it only matters while on Wi-Fi.
-        guard connection?.isWireless == true else { return }
-        let macHasCursor: Bool
-        if case .remote = bridge.state {
-            macHasCursor = false
-        } else {
-            macHasCursor = bridge.state != .off
-        }
-        guard TabletLinkChooser.shouldMoveToCable(
-            mode: preferences.linkMode,
-            usingWireless: connection?.isWireless == true,
-            cablePresent: UsbAccessoryConnection.cableTabletPresent(),
-            macHasCursor: macHasCursor),
-            !connecting
-        else { return }
-        handle(.linkLost)
-        stopLink()
-        connect()
     }
 
     private func openArrangeWindow() {
@@ -393,259 +179,96 @@ final class AppController: InputTapDelegate {
         arrangeWindow.show()
     }
 
-    private func applyPlacement(_ placement: DevicePlacement) {
-        let sideChanged = placement.side != tabletSide
-        if sideChanged, case .remote = bridge.state {
-            handle(.emergencyRelease)
-        }
-        preferences.tabletPlacement = placement
-        rebuildArrangement()
-        if sideChanged {
-            connection?.send(placement.side.returnStripCommand)
-        }
-        showState()
-        refreshArrangeWindow()
-    }
-
     private func displaysChanged() {
         MacDisplaySnapshot.invalidate()
-        rebuildMacEdge()
+        macEdge = MacEdge(displays: AppController.displayBounds())
         rebuildArrangement()
         refreshArrangeWindow()
-    }
-
-    private func rebuildMacEdge() {
-        macEdge = MacEdge(displays: AppController.displayBounds())
     }
 
     private func rebuildArrangement() {
-        arrangement = AppController.arrangement(
-            displays: AppController.displayBounds(), placement: preferences.tabletPlacement)
-    }
-
-    private var tabletSide: TabletSide {
-        preferences.tabletPlacement.side
+        arrangement = DeviceArrangement(
+            displays: AppController.displayBounds(),
+            devices: devices.values.map(\.arrangedDevice))
     }
 
     private func refreshArrangeWindow() {
         let displays = MacDisplaySnapshot.displays()
         let frames = displays.map(\.frame)
         let current = frames.isEmpty ? [MacDisplaySnapshot.mainDisplay()] : frames
-        arrangement = AppController.arrangement(displays: current, placement: preferences.tabletPlacement)
+        arrangement = DeviceArrangement(
+            displays: current, devices: devices.values.map(\.arrangedDevice))
         arrangeSession.displays = displays.isEmpty
             ? [ArrangementDisplay(
                 id: 0, name: "Pantalla", frame: MacDisplaySnapshot.mainDisplay(), isMain: true, wallpaper: nil)]
             : displays
         arrangeSession.arrangement = arrangement
-        let paused = bridge.state == .paused
-        let connected = connection != nil
-        let wireless = connection?.isWireless ?? false
-        arrangeSession.devices = [
-            ArrangementDevice(
-                id: MacCrossing.tabletID,
-                name: TabletArrangementStatus.name(connection?.deviceName ?? preferences.tabletName),
-                status: TabletArrangementStatus.text(
-                    sharingOn: bridge.state != .off,
-                    pause: paused ? bridge.tabletAvailability : nil,
-                    connected: connected, wireless: wireless,
-                    missing: TabletLinkChooser.missingStatus(for: preferences.linkMode)),
-                isConnected: connected && bridge.state != .off && !paused),
-        ]
+        arrangeSession.devices = devices.values.map(\.arrangementRow)
     }
 
-    private static func arrangement(displays: [CGRect], placement: DevicePlacement) -> DeviceArrangement {
-        DeviceArrangement(
-            displays: displays,
-            devices: [ArrangedDevice(id: MacCrossing.tabletID, size: MacDisplaySnapshot.tabletSize, placement: placement)])
-    }
-
-    // MARK: Bridge
-
-    private func handleHelper(_ event: HelperEvent, attempt: Int) {
-        guard attempt == generation else { return }
-        switch event {
-        case .edge(let edge):
-            // The strip answered, so a later long push is ordinary use, not a silent escape.
-            returnEscape?.reset()
-            handle(.tabletEdge(edge))
-        case .availability(let availability):
-            handle(.tabletAvailability(availability))
-        }
-    }
-
-    private func handle(_ input: BridgeInput, attempt: Int) {
-        guard attempt == generation else { return }
-        handle(input)
-    }
-
-    private func handle(_ input: BridgeInput) {
-        let before = bridge.state
-        let actions = bridge.handle(input)
-        if bridge.state != before {
-            Log.bridge.notice(
-                "\(String(describing: before), privacy: .public) -> \(String(describing: self.bridge.state), privacy: .public) on \(String(describing: input), privacy: .public)")
-        }
-        actions.forEach(perform)
-        showState()
-        if bridge.state != before {
-            refreshArrangeWindow()
-        }
-    }
-
-    private func perform(_ action: BridgeAction) {
-        switch action {
-        case .captureMac:
-            sendMacClipboardToTablet()
-            connection?.keepAwakeUntilReleased()
-            cursor.capture()
-            tap.forwarding = true
-            connection?.setTabletHasCursor(true)
-            returnEscape = ReturnEscape(returnEdge: tabletSide.returnEdge)
-            armTimer?.cancel()
-            armTimer = Task { [weak self] in
-                try? await Task.sleep(for: AppController.armTimeout)
-                guard !Task.isCancelled else { return }
-                self?.handle(.armTimeout)
-            }
-        case .parkTabletPointer:
-            connection?.parkPointer(at: tabletSide.returnEdge)
-        case let .releaseMac(y):
-            endRemote()
-            cursor.release(at: macEdge.returnPoint(y: y, from: crossingDisplay, side: crossingSide ?? tabletSide))
-            moveToCableIfIdle()
-        case .releaseMacInPlace:
-            endRemote()
-            cursor.release(at: nil)
-            moveToCableIfIdle()
-        case .startLink:
-            connect()
-        case .stopLink:
-            stopLink()
-        }
-    }
-
-    private func endRemote() {
-        clipboard.controlReturnedToMac(at: ProcessInfo.processInfo.systemUptime)
-        connection?.allowSleep(afterSeconds: Self.awakeAfterReturn)
-        armTimer?.cancel()
-        armTimer = nil
+    private func bringCursorHome(from device: any SharedDevice, height: Double?) {
+        guard cursorOwner.giveBack(device.id) == .cameHome else { return }
         tap.forwarding = false
-        connection?.setTabletHasCursor(false)
-        returnEscape = nil
-        // Release any button, key or touchpad contact still held on the tablet, so a drag, a key
-        // or a scroll does not stay stuck. The sends are queued; stop() drains them before closing.
-        connection?.sendMouse(dx: 0, dy: 0, wheel: 0, pan: 0, buttons: [])
-        connection?.sendKeyboard(HIDKeyboard.releasedReport)
-        let scan = TwoFingerScroll.scanTime(micros: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000)
-        connection?.sendTouchpad(HIDTouchpad.report(contacts: [], scanTime: scan))
-    }
-
-    private func showState() {
-        switch bridge.state {
-        case .off:
-            status.setSharingEnabled(false)
-            status.show("Desactivado")
-        case .offline:
-            status.setSharingEnabled(true)
-        case .local:
-            status.setSharingEnabled(true)
-            let edge = tabletSide == .right ? "derecho" : "izquierdo"
-            status.show("Listo: lleva el cursor al borde \(edge)")
-        case .paused:
-            status.setSharingEnabled(true)
-            status.show(bridge.tabletAvailability.pauseStatus)
-        case .remote:
-            status.setSharingEnabled(true)
-            status.show("Usando la tablet · Control+Opción+Esc para volver")
+        if let height {
+            cursor.release(at: macEdge.returnPoint(
+                y: height, from: crossingDisplay, side: crossingSide ?? device.placement.side))
+        } else {
+            cursor.release(at: nil)
         }
-        sharingNotifications.publish(isOn: bridge.state != .off)
-    }
-
-    // MARK: Shared clipboard
-
-    /// Pasteboard types password managers use to say "do not sync this" (nspasteboard.org).
-    private static let privatePasteboardTypes: Set<NSPasteboard.PasteboardType> = [
-        .init("org.nspasteboard.ConcealedType"), .init("org.nspasteboard.TransientType"),
-    ]
-
-    /// Like Universal Clipboard: what was copied on the Mac is ready to paste on the tablet.
-    private func sendMacClipboardToTablet() {
-        let pasteboard = NSPasteboard.general
-        let isPrivate = !Self.privatePasteboardTypes.isDisjoint(with: pasteboard.types ?? [])
-        if let text = clipboard.textToSend(
-            changeCount: pasteboard.changeCount, text: pasteboard.string(forType: .string), isConcealed: isPrivate) {
-            connection?.sendClipboard(text)
-        }
-    }
-
-    /// What was copied on the tablet is ready to paste on the Mac.
-    private func tabletCopied(_ text: String) {
-        let pasteboard = NSPasteboard.general
-        var tabletHasControl = false
-        if case .remote = bridge.state { tabletHasControl = true }
-        guard clipboard.shouldApply(
-            tabletText: text, macText: pasteboard.string(forType: .string),
-            tabletHasControl: tabletHasControl, now: ProcessInfo.processInfo.systemUptime)
-        else { return }
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-        clipboard.didWriteMac(changeCount: pasteboard.changeCount)
     }
 
     // MARK: InputTapDelegate
 
     func tapSawMacMotion(location: CGPoint, deltaX: Double) {
         if macEdge.isNearEdge(location, within: Self.wakeDistance) {
-            connection?.keepAwake(forSeconds: Self.awakeNearEdge)
+            devices.values.forEach { $0.pointerNearEdge() }
         }
+        guard cursorOwner.holder == nil else { return }
         guard let crossing = macEdge.pushedEdge(at: location, deltaX: deltaX) else { return }
         guard let id = MacCrossing.deviceID(
             arrangement: arrangement, crossing: crossing, buttonHeld: tap.buttonsHeld),
-            id == MacCrossing.tabletID
+            let device = devices[id],
+            cursorOwner.canTake(id),
+            device.canTakeCursor(on: crossing.side, at: crossing.y)
         else { return }
         crossingDisplay = crossing.display
         crossingSide = crossing.side
-        handle(.macPointerPushedEdge(y: crossing.y))
+        device.takeCursor(on: crossing.side, at: crossing.y)
     }
 
     func tapForwardMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons) {
-        connection?.sendMouse(dx: dx, dy: dy, wheel: wheel, pan: pan, buttons: buttons)
-        guard case .remote = bridge.state, var escape = returnEscape else { return }
-        let escaped = escape.moved(dx: dx, buttonHeld: !buttons.isEmpty)
-        returnEscape = escape
-        if escaped {
-            Log.bridge.error("Return strip silent; giving the cursor back after a long push toward the return edge")
-            handle(.returnEscape)
-        }
+        holder?.receiveMouse(dx: dx, dy: dy, wheel: wheel, pan: pan, buttons: buttons)
     }
 
     func tapForwardKeyboard(_ report: [UInt8]) {
-        connection?.sendKeyboard(report)
+        holder?.receiveKeyboard(report)
     }
 
     func tapForwardTouchpad(_ report: [UInt8]) {
-        connection?.sendTouchpad(report)
+        holder?.receiveTouchpad(report)
     }
 
     func tapTypeText(_ text: String) {
-        connection?.sendText(text)
+        holder?.receiveText(text)
     }
 
     func tapTabletGesture(_ command: HelperCommand) {
-        Log.bridge.notice("Three-finger swipe: \(String(describing: command), privacy: .public)")
-        connection?.send(command)
+        holder?.receiveGesture(command)
     }
 
     func tapEmergencyRelease() {
-        handle(.emergencyRelease)
+        holder?.emergencyRelease()
     }
 
     func tapWasDisabledBySystem() {
         Log.app.error("Event tap was disabled by the system")
-        // Input would reach the Mac again while its cursor is still frozen: give it back.
-        if case .remote = bridge.state {
-            handle(.emergencyRelease)
+        if cursorOwner.holder != nil {
+            holder?.emergencyRelease()
         }
+    }
+
+    private var holder: (any SharedDevice)? {
+        cursorOwner.holder.flatMap { devices[$0] }
     }
 
     private static func displayBounds() -> [CGRect] {

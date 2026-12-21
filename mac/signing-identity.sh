@@ -26,6 +26,17 @@ store_password() {
   security lock-keychain "$KEYCHAIN"
 }
 
+open_keychain() { printf 'unlock-keychain -p "%s" "%s"\n' "$1" "$KEYCHAIN" | security -i; }
+
+# Asking "security" about a locked keychain opens a dialog; this only reads its state.
+keychain_is_open() {
+  swift -e 'import Security
+var keychain: SecKeychain?; var status = SecKeychainStatus()
+let found = SecKeychainOpen(CommandLine.arguments[1], &keychain) == errSecSuccess
+    && SecKeychainGetStatus(keychain, &status) == errSecSuccess
+print(found && status & SecKeychainStatus(kSecUnlockStateStatus) != 0 ? "open" : "locked")' "$KEYCHAIN" 2>/dev/null | grep -qx open
+}
+
 keychain_password() { security find-generic-password -s "$PASSWORD_SERVICE" -w; }
 
 create() {
@@ -59,18 +70,30 @@ CONF
   # Lets codesign use the key without a dialog on every build.
   security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$KEYCHAIN" >/dev/null
   store_password "$password"
+  # A password that does not open the keychain would only be noticed at the next build.
+  if ! open_keychain "$password"; then
+    remove
+    echo "The certificate could not be opened after creating it; nothing was kept" >&2
+    exit 1
+  fi
+  echo "It stays open for 5 minutes, so the first build does not ask."
   echo "Created \"$NAME\" in $KEYCHAIN"
 }
 
 sign() {
   [[ -e "$KEYCHAIN" ]] || exit 3
-  local password
-  if ! password="$(keychain_password)"; then
-    echo "The certificate was not used: macOS did not get your approval" >&2
-    exit 1
-  fi
   trap 'security lock-keychain "$KEYCHAIN"' EXIT
-  printf 'unlock-keychain -p "%s" "%s"\n' "$password" "$KEYCHAIN" | security -i
+  if ! keychain_is_open; then
+    local password
+    if ! password="$(keychain_password)"; then
+      echo "The certificate was not used: macOS did not get your approval" >&2
+      exit 1
+    fi
+    if ! open_keychain "$password"; then
+      echo "The certificate does not open. Make a new one: remove, then create" >&2
+      exit 1
+    fi
+  fi
   local hash app entitlements appex
   hash="$(security find-certificate -c "$NAME" -Z "$KEYCHAIN" | awk '/SHA-1/{print $3; exit}')"
   app="$1"

@@ -70,6 +70,12 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
     private var lostHandler: (@Sendable (String) -> Void)?
     /// Starts idle: the Mac has the cursor until a crossing.
     private var tabletHasCursor = false
+    private let authLock = NSLock()
+    private var cableAuth = CableAuthFlow()
+    private var cableAuthNonce: [UInt8] = []
+    private var cableAuthNewKey: [UInt8] = []
+    /// Ignores a timeout from an earlier challenge after the Mac retries with a new key.
+    private var cableAuthEpoch = 0
 
     init() {
         heartbeatQueue.setSpecific(key: heartbeatQueueKey, value: 1)
@@ -119,6 +125,8 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
         firstEvents.forEach(onEvent)
         lostHandler = onLost
         startHeartbeat()
+        // Arm identity before the reader so a fast proof is not swallowed as idle.
+        let cableAuthActions = prepareCableAuth()
         let handshakeDecoder = decoder
         let reader = Thread { [weak self] in
             var decoder = handshakeDecoder
@@ -132,9 +140,11 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
                         self?.noteLife()
                     }
                     for event in try decoder.feed(Array(Data(bytes: buffer.bytes, count: read))) {
+                        if self?.consumeAuth(event) == true { continue }
                         onEvent(event)
                     }
                 } catch {
+                    self?.failCableAuthIfWaiting()
                     self?.reportLost("USB link ended: \(error.localizedDescription)", onLost)
                     return
                 }
@@ -142,6 +152,98 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
         }
         reader.name = "crosspad-usb-reader"
         reader.start()
+        // The cable is trusted: identity runs after the link is usable, and a failure is only logged.
+        applyCableAuth(cableAuthActions)
+        scheduleCableAuthTimeout()
+    }
+
+    private func prepareCableAuth() -> [CableAuthAction] {
+        authLock.lock()
+        cableAuth = CableAuthFlow()
+        cableAuthNonce = TabletKeyStore.randomBytes()
+        cableAuthNewKey = TabletKeyStore.randomBytes()
+        let actions = cableAuth.start(
+            existingKey: TabletKeyStore.load(), nonce: cableAuthNonce, newKey: cableAuthNewKey)
+        authLock.unlock()
+        return actions
+    }
+
+    /// Returns true when the event belongs to the identity exchange.
+    private func consumeAuth(_ event: HelperEvent) -> Bool {
+        let answer: TabletAuthAnswer
+        switch event {
+        case .proof(let proof): answer = .proof(proof)
+        case .noKey: answer = .noKey
+        default: return false
+        }
+        authLock.lock()
+        let waiting = cableAuth.state == .waitingFirstProof || cableAuth.state == .waitingProofAfterKey
+        guard waiting else {
+            authLock.unlock()
+            return true
+        }
+        cableAuthNonce = TabletKeyStore.randomBytes()
+        cableAuthNewKey = TabletKeyStore.randomBytes()
+        let actions = cableAuth.handle(answer, nonce: cableAuthNonce, newKey: cableAuthNewKey)
+        authLock.unlock()
+        applyCableAuth(actions)
+        if actions.contains(where: { if case .sendChallenge = $0 { true } else { false } }) {
+            scheduleCableAuthTimeout()
+        } else {
+            authLock.lock()
+            cableAuthEpoch += 1
+            authLock.unlock()
+        }
+        return true
+    }
+
+    private func applyCableAuth(_ actions: [CableAuthAction]) {
+        for action in actions {
+            switch action {
+            case .sendKey(let key):
+                sendBytes(TabletAuth.keyMessage(key))
+            case .sendChallenge(let nonce):
+                sendBytes(TabletAuth.challengeMessage(nonce))
+            case .storeKey(let key):
+                TabletKeyStore.store(key)
+            case .finished:
+                break
+            case .logFailure:
+                Log.app.error("USB tablet identity failed; the cable stays trusted")
+            }
+        }
+    }
+
+    private func failCableAuthIfWaiting() {
+        authLock.lock()
+        let waiting = cableAuth.state == .waitingFirstProof || cableAuth.state == .waitingProofAfterKey
+        let actions = waiting
+            ? cableAuth.handle(.linkLost, nonce: cableAuthNonce, newKey: cableAuthNewKey) : []
+        cableAuthEpoch += 1
+        authLock.unlock()
+        applyCableAuth(actions)
+    }
+
+    private func scheduleCableAuthTimeout() {
+        authLock.lock()
+        cableAuthEpoch += 1
+        let epoch = cableAuthEpoch
+        authLock.unlock()
+        DispatchQueue.global().asyncAfter(deadline: .now() + TabletAuth.wifiTimeout) { [weak self] in
+            guard let self else { return }
+            self.authLock.lock()
+            guard epoch == self.cableAuthEpoch else {
+                self.authLock.unlock()
+                return
+            }
+            let waiting = self.cableAuth.state == .waitingFirstProof
+                || self.cableAuth.state == .waitingProofAfterKey
+            let actions = waiting
+                ? self.cableAuth.handle(.timeout, nonce: self.cableAuthNonce, newKey: self.cableAuthNewKey)
+                : []
+            self.authLock.unlock()
+            self.applyCableAuth(actions)
+        }
     }
 
     /// The greeting is `PNT1` plus one availability frame, and USB may split those bytes across reads.
@@ -191,10 +293,17 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
     }
 
     func send(_ command: HelperCommand) {
+        sendBytes([command.byte])
+    }
+
+    func sendBytes(_ bytes: [UInt8]) {
         bulkQueue.async { [weak self] in
             guard let outPipe = self?.outPipe else { return }
-            try? outPipe.__sendIORequest(with: NSMutableData(bytes: [command.byte], length: 1),
-                                         bytesTransferred: nil, completionTimeout: 1)
+            bytes.withUnsafeBytes { buffer in
+                try? outPipe.__sendIORequest(
+                    with: NSMutableData(bytes: buffer.baseAddress, length: bytes.count),
+                    bytesTransferred: nil, completionTimeout: 1)
+            }
         }
     }
 

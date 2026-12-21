@@ -19,7 +19,7 @@
 | ⏯️ **On and off**                 | Switch sharing off from the Mac menu bar, from Control Center (macOS 26 or later) or from a tile in the tablet's quick settings. If the tablet has the cursor, it goes back to the Mac. |
 | ⌨️ **One keyboard**               | Type on the tablet with the Mac keyboard. Mac shortcuts keep their meaning: ⌘C/⌘V/⌘Z/⌘A, ⌘Tab for recent apps, ⌘H for home, ⌘Q to close the app.                     |
 | 🫳 **Smooth scrolling**           | Two-finger scrolling on the trackpad drives a virtual touchpad, so Android scrolls smoothly with its own inertia (a mouse wheel would scroll in steps).              |
-| 👆 **Trackpad gestures**          | Three fingers left/right switch apps, three fingers up shows all apps, resting the pointer on the bottom edge shows the dock.                                        |
+| 👆 **Trackpad gestures**          | Three fingers left/right switch apps, three fingers up shows all apps, three fingers down goes home, resting the pointer on the bottom edge shows the dock.                                        |
 | 🔌 **No developer options**       | Uses the Android Open Accessory (AOA v2) protocol over USB: the Mac appears to the tablet as a real USB mouse, keyboard and touchpad.                                |
 | 🛟 **Always gives your Mac back** | If the cable is unplugged or the tablet app stops answering, the cursor returns to the Mac within about 3 seconds. Pushing the mouse firmly towards the Mac also works. <kbd>Control</kbd>+<kbd>Option</kbd>+<kbd>Esc</kbd> also brings it back. |
 
@@ -54,7 +54,7 @@ flowchart LR
 
 - **Mac app** (`mac/`, Swift): watches the edge next to the tablet, freezes and hides the Mac cursor while the tablet has it, and forwards input. It talks to the tablet with Apple's `IOUSBHost` framework only.
 - **Tablet helper** (`android/`, Java, ~20 KB): a 1-pixel strip on the edge next to the Mac tells it when the pointer returns; it also performs gestures (dock, recent apps, app switching) through an accessibility service. It reads no screen content.
-- **Optional Wi-Fi mode** for developers: over `adb` wireless debugging with [scrcpy](https://github.com/Genymobile/scrcpy)'s server, with a jitter buffer and keep-alive heartbeats.
+- **Optional Wi-Fi mode** for developers, after connecting once by cable so that the Mac can recognise your tablet: over `adb` wireless debugging with [scrcpy](https://github.com/Genymobile/scrcpy)'s server, with a jitter buffer and keep-alive heartbeats.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the protocols and design decisions.
 
@@ -162,7 +162,7 @@ Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Co
 - Lo apagas y lo prendes desde la barra de menús de la Mac o desde los ajustes rápidos de la tablet.
 - Escribes con el teclado de la Mac, y los atajos significan lo mismo que en la Mac (⌘C, ⌘V, ⌘Tab, ⌘H…).
 - Scroll suave con dos dedos, con la inercia de Android.
-- Gestos de 3 dedos para cambiar de app y ver todas las apps; el dock aparece al dejar la flecha abajo.
+- Gestos de 3 dedos: a los lados cambias de app, arriba ves todas y abajo vas al inicio; el dock aparece al dejar la flecha abajo.
 - Por USB con el protocolo AOA: la tablet ve a la Mac como un mouse, un teclado y un touchpad de verdad.
 - Si se desconecta el cable o algo falla, el cursor vuelve a la Mac. <kbd>Control</kbd>+<kbd>Opción</kbd>+<kbd>Esc</kbd> también.
 

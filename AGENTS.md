@@ -36,6 +36,7 @@ cd android && ./build.sh      # Build android/build/crosspad-tablet.apk (Android
 - **The tablet app can die at any moment.** No way back to the Mac may depend only on it; keep the heartbeat and the long push working.
 - **Protocol bytes are shared** between Swift and Java. Change both sides and both test suites together, and keep `docs/ARCHITECTURE.md` in sync.
 - **The helper reads no screen content.** Its accessibility service only owns overlays and performs gestures; keep `canRetrieveWindowContent="false"`.
+- **The repository is public.** No real names, email addresses, serial numbers, network addresses or home paths in code, tests, docs or commits; use made-up values. Search new commits for them before pushing, as a separate step that stops the push.
 - **Do not log typed text or clipboard contents**, and never commit keystores or signing material.
 
 ## Conventions

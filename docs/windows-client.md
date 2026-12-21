@@ -2,27 +2,37 @@
 
 This is the brief for the coding agent that builds the Windows app **on a Windows laptop**. Read [AGENTS.md](../AGENTS.md) and [ARCHITECTURE.md](ARCHITECTURE.md) first. This file is the source of truth for the link between the Mac and the PC.
 
+## Start here
+
+1. Work on branch `feat/windows-client`, up to date with GitHub. It already contains everything in `main`.
+2. Read this file to the end before writing code. If something in it is wrong or cannot work on Windows, say so first.
+3. Do slice 1, the spike, show the person the answers, and wait for their go-ahead before slice 2.
+4. After each slice: tests, a commit, the privacy search described under "Security rules", and a push of this branch only.
+
 ## Goal
 
-One Mac keyboard, mouse and trackpad for several devices: for example the tablet on the Mac's left and a Windows laptop on its right. Push the cursor past the Mac's edge and it appears on the laptop; push it back and it returns. It works over Wi-Fi, can be switched off, and uses almost no resources while idle.
+One keyboard and mouse for several devices: for example the tablet on the Mac's left and a Windows laptop on its right. Push the cursor past the edge and it appears on the next device; push it back and it returns. The laptop has a keyboard and mouse of its own, so the person chooses which computer is the **main** one, the one whose keyboard and mouse are shared, and can change it at any time. It works over Wi-Fi, can be switched off, and uses almost no resources while idle.
 
 ## Decisions already made
 
 - Crosspad's own Windows app, written in Rust. Compatibility with Deskflow was considered and rejected.
 - The Mac app stays in Swift and the tablet helper in Java.
-- The person chooses each device's side in the Mac app. The PC never guesses: every crossing tells it which edge faces the Mac.
-- The PC is a receiver only. It does not capture its own mouse or keyboard to control the Mac.
+- **Either computer can be the main one**, the Mac or the PC, never both. The person chooses it in either app, and both apps show the same answer. The tablet cannot be the main one.
+- There is one arrangement, placed in the Mac's _Ordenar equipos_ window. "The laptop is on the Mac's right" also means "the Mac is on the laptop's left", so it serves whichever is the main one. The PC never guesses: the Mac tells it which edge faces the Mac.
+- Each computer's own keyboard and mouse always work on that computer, whatever the main one is.
+- Being controlled needs consent on the computer that will be controlled. Pairing on the PC gives it for the Mac. The Mac asks separately, once, before it lets the PC control it.
 
 ## Who does what
 
 - **Windows agent (you):** only `windows/`, a Windows job in `.github/workflows/ci.yml`, and corrections to this file. Work on branch `feat/windows-client`.
-- **Mac side (done separately):** support for several devices, the network client, pairing on the Mac, Windows shortcuts. Do not edit `mac/` or `android/`.
+- **Mac side (done separately):** support for several devices, the network client, pairing on the Mac, Windows shortcuts, and receiving input when the PC is the main one. Do not edit `mac/` or `android/`.
 - If the protocol below has to change, change this file in the same commit and say so in your report, because the Mac side is written against it.
 
 ## Tools on the laptop
 
 - Windows 10 version 1809 or later, or Windows 11.
-- Git, and Rust stable through [rustup](https://rustup.rs) with the MSVC toolchain. rustup offers to install the Visual Studio C++ Build Tools it needs.
+- Git with the author set for this repository only, to the owner's GitHub `noreply` address: `git config user.name` and `git config user.email`. The repository is public.
+- Rust stable through [rustup](https://rustup.rs) with the MSVC toolchain. rustup offers to install the Visual Studio C++ Build Tools it needs.
 - Ask the person before installing anything else.
 
 ## Shape
@@ -30,13 +40,13 @@ One Mac keyboard, mouse and trackpad for several devices: for example the tablet
 ```text
 windows/
   Cargo.toml              workspace
-  crosspad-core/          pure logic, no Win32: framing, messages, key table, state, pairing
-  crosspad-windows/       the app: tray, TLS listener, SendInput, discovery
+  crosspad-core/          pure logic, no Win32: framing, messages, key table, roles, states, pairing
+  crosspad-windows/       the app: tray, TLS listener, input capture and injection, discovery
 ```
 
 - `crosspad-core` has all the tests and must build on any OS.
 - Dependencies: the `windows` crate (Microsoft), `rustls` with the `ring` provider and default features off, `rcgen` for the certificate, `mio` for one event-driven network thread. Check current versions and docs before using them. No async runtime, no GUI framework, no webview.
-- Two threads are enough: the network thread, which also injects input, and the UI thread with the tray icon.
+- Three threads at most: the network thread, which also injects input; the UI thread with the tray icon; and an input thread for the hooks, which exists only while the PC is the main one. Windows removes a hook that answers slowly, so that thread only queues.
 - Nothing may poll. Idle means blocked on the OS.
 - Release profile: `lto = true`, `codegen-units = 1`, `strip = true`, `opt-level = 3`. Keep `panic = "unwind"`, so held input is released if a thread panics.
 
@@ -53,39 +63,73 @@ windows/
 
 Every message is `type (u8)`, `length (u16)`, `payload`. Integers are big-endian. A payload over 4096 bytes, an unknown type, or a wrong length for its type ends the connection.
 
-Mac to PC:
+The two computers are called by their job: the **main** one sends input, the **other** one receives it. Who listens and who connects does not change with the job: the PC always listens.
 
-| Type   | Name         | Payload                                                                                                               |
-| ------ | ------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `0x01` | HELLO        | version `u16` = 1, then mode `u8`: 0 = pair, 1 = authenticate followed by the 32-byte token                           |
-| `0x02` | PAIR_NONCE   | 32 random bytes                                                                                                       |
-| `0x03` | PAIR_CONFIRM | empty: the person confirmed the code on the Mac                                                                       |
-| `0x04` | PAIR_TOKEN   | 32 random bytes, the Mac's credential from now on                                                                     |
-| `0x10` | ENTER        | edge `u8` (1 = left, 2 = right: the PC edge that faces the Mac), height `u16` as a fraction of the screen, 0 to 65535 |
-| `0x11` | LEAVE        | empty: the Mac took the cursor back                                                                                   |
-| `0x12` | MOVE         | dx `i16`, dy `i16`, in pixels                                                                                         |
-| `0x13` | BUTTONS      | `u8`, all buttons held now: 1 left, 2 right, 4 middle, 8 back, 16 forward                                             |
-| `0x14` | SCROLL       | vertical `i16`, horizontal `i16`, in 1/120 of a wheel notch; positive = up and right                                  |
-| `0x15` | KEYS         | 8-byte HID boot keyboard report, all keys held now: modifiers, 0, six usages                                          |
-| `0x20` | PING         | empty                                                                                                                 |
-| `0x21` | GOODBYE      | empty: closing on purpose                                                                                             |
+Only from the Mac to the PC:
 
-PC to Mac:
+| Type   | Name         | Payload                                                                                           |
+| ------ | ------------ | ------------------------------------------------------------------------------------------------- |
+| `0x01` | HELLO        | version `u16` = 1, then mode `u8`: 0 = pair, 1 = authenticate followed by the 32-byte token       |
+| `0x02` | PAIR_NONCE   | 32 random bytes                                                                                   |
+| `0x03` | PAIR_CONFIRM | empty: the person confirmed the code on the Mac                                                   |
+| `0x04` | PAIR_TOKEN   | 32 random bytes, the Mac's credential from now on                                                 |
+| `0x20` | PING         | empty                                                                                             |
+| `0x21` | GOODBYE      | empty: closing on purpose                                                                         |
+| `0x33` | PLACEMENT    | edge `u8`: the PC edge that faces the Mac, 1 = left, 2 = right. After WELCOME and on every change |
 
-| Type   | Name         | Payload                                                                      |
-| ------ | ------------ | ---------------------------------------------------------------------------- |
-| `0x71` | PAIR_COMMIT  | 32 bytes                                                                     |
-| `0x72` | PAIR_REVEAL  | 32 bytes                                                                     |
-| `0x73` | PAIR_CONFIRM | empty: the person confirmed the code on the PC                               |
-| `0x74` | PAIRED       | empty: the token is stored                                                   |
-| `0x80` | WELCOME      | version `u16`, availability `u8`                                             |
-| `0x81` | ENTERED      | empty: the cursor is placed; from now on RETURN counts                       |
-| `0x82` | RETURN       | height `u16`: the cursor was pushed back through the edge that faces the Mac |
-| `0x83` | AVAILABILITY | `u8`: 1 = accepts the cursor, 0 = switched off or locked                     |
-| `0x84` | PONG         | empty                                                                        |
-| `0x85` | GOODBYE      | empty                                                                        |
+Only from the PC to the Mac:
 
-BUTTONS and KEYS carry the whole state instead of changes. The PC compares each one with the last to find what was pressed and released, so nothing can stay out of step.
+| Type   | Name         | Payload                                        |
+| ------ | ------------ | ---------------------------------------------- |
+| `0x71` | PAIR_COMMIT  | 32 bytes                                       |
+| `0x72` | PAIR_REVEAL  | 32 bytes                                       |
+| `0x73` | PAIR_CONFIRM | empty: the person confirmed the code on the PC |
+| `0x74` | PAIRED       | empty: the token is stored                     |
+| `0x80` | WELCOME      | version `u16`, availability `u8`               |
+| `0x84` | PONG         | empty                                          |
+| `0x85` | GOODBYE      | empty                                          |
+
+Input, only from the main one to the other:
+
+| Type   | Name    | Payload                                                                                                                            |
+| ------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `0x10` | ENTER   | edge `u8` (1 = left, 2 = right: the receiver's edge that faces the main one), height `u16` as a fraction of the screen, 0 to 65535 |
+| `0x11` | LEAVE   | empty: the main one took the cursor back                                                                                           |
+| `0x12` | MOVE    | dx `i16`, dy `i16`, in pixels                                                                                                      |
+| `0x13` | BUTTONS | `u8`, all buttons held now: 1 left, 2 right, 4 middle, 8 back, 16 forward                                                          |
+| `0x14` | SCROLL  | vertical `i16`, horizontal `i16`, in 1/120 of a wheel notch; positive = up and right                                               |
+| `0x15` | KEYS    | 8-byte HID boot keyboard report, all keys held now: modifiers, 0, six usages                                                       |
+
+Answers, only from the other to the main one:
+
+| Type   | Name         | Payload                                                                                         |
+| ------ | ------------ | ----------------------------------------------------------------------------------------------- |
+| `0x81` | ENTERED      | empty: the cursor is placed; from now on RETURN counts                                          |
+| `0x82` | RETURN       | height `u16`: the cursor was pushed back through the edge that faces the main one               |
+| `0x83` | AVAILABILITY | `u8`: 1 = accepts the cursor, 0 = switched off or locked. Sent by whichever is not the main one |
+
+Choosing the main one, in both directions:
+
+| Type   | Name         | Payload                                                                                                                        |
+| ------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `0x30` | MAIN         | change number `u32`, main `u8`: 0 = the Mac, 1 = the PC                                                                        |
+| `0x31` | MAIN_OK      | change number `u32`: accepted and in force                                                                                     |
+| `0x32` | MAIN_REFUSED | change number `u32`, reason `u8`: 1 = needs permission on this computer, 2 = the desktop is locked, 3 = an older change number |
+
+A frame sent by the wrong side for the current job ends the connection. The only exception is input already on its way when the main one changes, which is ignored until MAIN_OK.
+
+BUTTONS and KEYS carry the whole state instead of changes. The receiver compares each one with the last to find what was pressed and released, so nothing can stay out of step.
+
+### Changing the main one
+
+1. The person picks the main computer in either app. If the cursor is away from home, it goes back first and everything held is released.
+2. The app that was used adds one to the change number and sends MAIN. It stores the choice only when MAIN_OK arrives; until then neither side sends input.
+3. The receiver checks consent and the number. It stops being active, stores the change and answers MAIN_OK, or answers MAIN_REFUSED and nothing changes. The person sees why in the app where they asked.
+4. Without an answer in 3 seconds the link is treated as lost and the earlier choice stays.
+5. After WELCOME both send MAIN with the last change they know. The higher number wins; with equal numbers and different answers, the Mac is the main one. The first time, it is the Mac. If the answer that wins is refused, because consent was taken away meanwhile, the Mac is the main one.
+6. Whoever stops being the main one sends its AVAILABILITY after the change.
+
+If MAIN_OK is lost, the receiver has the higher number and step 5 settles it at the next connection. A refused or lost change must leave both computers with the same main one. Test every order in which the two messages can cross.
 
 ### Pairing
 
@@ -115,6 +159,10 @@ Use these in `crosspad-core`; the Mac tests use the same ones.
 | KEYS, left Shift + A               | `1500080200040000000000` |
 | LEAVE                              | `110000`                 |
 | RETURN, height 0                   | `8200020000`             |
+| MAIN, change 7, the PC             | `3000050000000701`       |
+| MAIN_OK, change 7                  | `31000400000007`         |
+| MAIN_REFUSED, change 7, permission | `3200050000000701`       |
+| PLACEMENT, the Mac on the left     | `33000101`               |
 
 Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 × `0x33`:
 
@@ -124,22 +172,25 @@ Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 
 
 ## States on the PC
 
-| State     | Meaning                                                          | Ways out                                                               |
-| --------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `off`     | Switched off in the tray. The listener and discovery are closed. | Switched on → `waiting`                                                |
-| `waiting` | Listening; no Mac connected.                                     | Valid HELLO → `idle`; pairing chosen → `pairing`                       |
-| `pairing` | Two-minute pairing window.                                       | Paired → `idle`; cancelled, mismatch or timeout → `waiting`            |
-| `idle`    | Connected; the Mac has the cursor.                               | ENTER → `active`; link lost → `waiting`                                |
-| `active`  | The Mac's input is applied here.                                 | Pushed back through the edge, LEAVE, locked, link lost or switched off |
+| State     | Meaning                                                          | Ways out                                                                                                                                 |
+| --------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `off`     | Switched off in the tray. The listener and discovery are closed. | Switched on → `waiting`                                                                                                                  |
+| `waiting` | Listening; no Mac connected.                                     | Valid HELLO → `idle`; pairing chosen → `pairing`                                                                                         |
+| `pairing` | Two-minute pairing window.                                       | Paired → `idle`; cancelled, mismatch or timeout → `waiting`                                                                              |
+| `idle`    | Connected; each computer has its own cursor.                     | ENTER → `active`; the PC is the main one and its cursor leaves → `remote`; link lost → `waiting`                                         |
+| `active`  | The Mac is the main one and its input is applied here.           | Pushed back through the edge, LEAVE, main one changed, locked, link lost or switched off                                                 |
+| `remote`  | The PC is the main one and its input goes to the Mac.            | RETURN, no ENTERED within 1.5 s, long push back, emergency shortcut, main one changed, AVAILABILITY 0, locked, link lost or switched off |
 
-- **Every way out of `active` releases all held buttons and keys**, including a panic and quitting the app. Write one test per exit.
+- **Every way out of `active` or `remote` releases all held buttons and keys**, including a panic and quitting the app. Write one test per exit.
+- **The PC always gets its cursor back.** In `remote`, no way out may depend only on the Mac: the Mac app can die while it has the cursor. This happened with the tablet; see `LinkHeartbeat` and `ReturnEscape` in `mac/Sources/CrosspadCore/` and copy the behaviour.
+- The emergency shortcut is Ctrl + Alt + Esc, the same keys as on the Mac.
 - After sending RETURN, the PC ignores input until the next ENTER.
-- The Mac ignores RETURN until it receives ENTERED, so a late one from an earlier crossing does nothing.
+- The main one ignores RETURN until it receives ENTERED, so a late one from an earlier crossing does nothing.
 - While connected the Mac sends PING every second. The PC answers PONG and treats 3 seconds of silence as a lost link. The Mac does the same.
 - When Windows locks, sleeps or shows an administrator prompt, send RETURN if active, then AVAILABILITY 0. Send AVAILABILITY 1 when the desktop is back.
 - Switching off in the tray sends RETURN if active, then GOODBYE, then closes.
 
-## Input on Windows
+## Receiving input: the Mac is the main one
 
 - Make the process per-monitor DPI aware (version 2) in the manifest; otherwise coordinates are wrong on scaled screens.
 - **Entering:** place the cursor just inside the edge that faces the Mac, at the given height. Use the leftmost or rightmost monitor for that edge, the tallest if several share it.
@@ -150,10 +201,22 @@ Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 
 - **Scrolling:** pass the values straight to `MOUSEEVENTF_WHEEL` and `MOUSEEVENTF_HWHEEL`. Values under 120 are what makes it smooth.
 - **Known limit:** a normal app cannot control administrator windows or the lock screen. Do not run Crosspad as administrator to get around it. Give the cursor back to the Mac and explain it in the README.
 
+## Sending input: the PC is the main one
+
+- Capture with low-level mouse and keyboard hooks. They are installed only while the PC is the main one, and swallow input only in `remote`. No hook at any other time: a keyboard hook that is always on looks like a keylogger and costs power.
+- **Leaving:** the cursor is pushed against the edge that faces the Mac, with no button held, on any monitor where no other monitor continues. Freeze and hide the PC cursor, send ENTER with the height, and wait for ENTERED.
+- **Moving:** send what Windows would have moved the cursor, after its own acceleration, and keep the real cursor still.
+- **Buttons and keys:** send whole states. Skip the repeats Windows generates; the receiver repeats by itself.
+- **Keys:** HID usages by physical position, from scan codes. In the default mode Ctrl becomes ⌘ and the Windows key becomes Control, so Ctrl+C copies on the Mac. The main one translates; the receiver applies the report as it comes.
+- **Coming back:** at RETURN, put the cursor just inside the edge at that height.
+- **Known limit:** hooks see nothing while an administrator window has the focus. Check in the spike what happens if one appears in `remote`, and make sure the cursor comes back.
+- The tablet stays connected to the Mac. In version 1 the PC controls the Mac only; reaching the tablet through the Mac comes later.
+
 ## What the person sees
 
-- A tray icon, no main window. The menu has: the status text; _Compartir con la Mac_ with a check mark; _Emparejar una Mac_; _Abrir al iniciar Windows_, off by default; _Salir_.
+- A tray icon, no main window. The menu has: the status text; _Compartir con la Mac_ with a check mark; _Equipo principal_ with _Esta laptop_ and the Mac's name, a mark on the current one; _Emparejar una Mac_; _Abrir al iniciar Windows_, off by default; _Salir_.
 - The icon looks different when switched off. Text in Spanish or English by the Windows display language.
+- The status text says who is the main one and what to do: "La Mac es la principal", "Lleva el cursor al borde izquierdo para pasar a la Mac". If the Mac refuses because it needs permission: "Permite el control desde la Mac".
 - Pairing uses a native dialog with the code in large text and two buttons, _Coincide_ and _Cancelar_. It must work with the keyboard and with Narrator.
 - Starting with Windows uses the current user's `Run` key. Only one instance runs at a time.
 - Windows Firewall asks about the first connection. Explain it in the pairing dialog before it appears, ask only for private networks, and show a clear status when the PC cannot be reached. Never turn the firewall off or add rules silently.
@@ -162,6 +225,8 @@ Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 
 
 - Never log keys, codes, tokens or keys to the certificate. Log states and errors only.
 - Nothing is accepted without TLS and, outside pairing, a valid token.
+- Input is accepted only from the main one, and only after consent on the computer that receives it. A paired PC cannot make itself the main one of a Mac that has not allowed it.
+- The repository is public. No real names, email addresses, serial numbers, network addresses, computer names or home paths in code, tests, screenshots, this file or commits. Use made-up values (`192.0.2.10`, `0123456789ab`). Before each push, search the new commits for them as a separate step that stops the push.
 - Input arrives from the network: the frame parser must never panic. Add a test that feeds it random and truncated bytes.
 - Never disable certificate checks "to make it work", in the probe either.
 
@@ -169,12 +234,13 @@ Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 
 
 Do them in order. Each one ends with a commit and its evidence. Stop and report if a spike answer breaks the plan.
 
-1. **Spike, thrown away afterwards.** Answer with evidence: do absolute moves land correctly with display scaling and two monitors; do injected keys repeat; what happens with the lock screen and an administrator prompt; does the firewall prompt appear and can the Mac reach the port on a private network. Write the answers at the end of this file.
-2. **Core.** Framing, messages, key table, PC state machine and pairing, tests first, with the vectors above.
-3. **Walking skeleton.** Tray, listener, TLS, pairing, and the cursor moving. Since the Mac side is not ready, write `crosspad-probe`, a small Rust example that acts as the Mac: it pairs, enters, draws a square with the cursor and leaves.
+1. **Spike, thrown away afterwards.** Answer with evidence: do absolute moves land correctly with display scaling and two monitors; do injected keys repeat; what happens with the lock screen and an administrator prompt; does the firewall prompt appear and can another computer reach the port on a private network; do low-level hooks swallow mouse and keys while another app has the focus, and what do they miss with an administrator window in front. Write the answers at the end of this file.
+2. **Core.** Framing, messages, key table in both directions, main-one changes, PC state machine and pairing, tests first, with the vectors above.
+3. **Walking skeleton.** Tray, listener, TLS, pairing, and the cursor moving. Since the Mac side is not ready, write `crosspad-probe`, a small Rust example that acts as the Mac: it pairs, enters, draws a square with the cursor and leaves. None of these slices needs the real Mac app.
 4. **Everything you touch.** Buttons, drag, keys, repeat and smooth scrolling.
 5. **Every way back.** Edge return, lock, sleep, Wi-Fi lost, switched off, quit.
-6. **Finish.** Discovery, start with Windows, Windows CI job (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`), README section, measurements.
+6. **The PC as the main one.** Capture, crossing out, every way back from `remote`, changing the main one from either side. The probe also plays the Mac as the other computer.
+7. **Finish.** Discovery, start with Windows, Windows CI job (`cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`), README section, measurements.
 
 ## Targets to measure
 
@@ -189,12 +255,13 @@ These are goals, not results. Report the real numbers and how you took them.
 
 ## Not in version 1
 
-Clipboard, file drag, typing with the Mac's layout, several paired Macs, a signed installer, and controlling the Mac from the laptop.
+Clipboard, file drag, typing with the other computer's layout, several paired Macs, a signed installer, reaching the tablet from the PC, and changing the main one by itself when somebody touches a keyboard.
 
 ## Done means
 
 - Every state reaches each of its ways out in a test that ran.
-- The probe pairs, moves, clicks, types and returns on the real laptop.
+- The probe pairs, moves, clicks, types and returns on the real laptop, with each computer as the main one.
+- Changing the main one while the cursor is away, and killing the other program in `remote`, both leave the laptop with its cursor.
 - After every way back, nothing is left pressed.
 - The measurements are written here, with anything that could not be checked.
 

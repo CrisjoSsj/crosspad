@@ -8,6 +8,9 @@ protocol InputTapDelegate: AnyObject {
     func tapSawMacMotion(location: CGPoint, deltaX: Double)
     func tapForwardMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons)
     func tapForwardKeyboard(_ report: [UInt8])
+    func tapForwardKeyPress(_ usage: UInt8, modifiers: MacModifiers)
+    func tapForwardKeyRelease(_ usage: UInt8, modifiers: MacModifiers)
+    func tapForwardModifiers(_ modifiers: MacModifiers)
     func tapForwardTouchpad(_ report: [UInt8])
     func tapTypeText(_ text: String)
     func tapTabletGesture(_ command: HelperCommand)
@@ -25,7 +28,6 @@ final class InputTap {
             if !forwarding {
                 buttons = []
                 scrollRemainder = (0, 0)
-                keyboard = HIDKeyboard(mode: commandRole)
                 scaler.factor = speed.factor
                 textKeys = []
                 translator.reset()
@@ -50,10 +52,6 @@ final class InputTap {
     private static let touchpadUnitsPerPoint = 2.0
     private var touchpadScroll = TwoFingerScroll(unitsPerPoint: InputTap.touchpadUnitsPerPoint)
 
-    var commandRole: CommandRole = .mac {
-        didSet { keyboard = HIDKeyboard(mode: commandRole) }
-    }
-
     /// True while a Mac mouse button is down, so a window drag to the edge does not cross.
     var buttonsHeld: Bool { !buttons.isEmpty }
 
@@ -69,7 +67,6 @@ final class InputTap {
     private var port: CFMachPort?
     private var buttons: MouseButtons = []
     private var scrollRemainder = (vertical: 0.0, horizontal: 0.0)
-    private var keyboard = HIDKeyboard()
     private var scaler = MotionScaler(factor: PointerSpeed.standard.factor)
     private let translator = MacKeyTranslator()
     /// Keys whose press was typed as text, so their release sends nothing to the tablet.
@@ -149,12 +146,12 @@ final class InputTap {
             keyUp(event)
         case .flagsChanged:
             if event.keyCode != Self.capsLockKeyCode {
-                delegate?.tapForwardKeyboard(keyboard.setModifiers(Self.modifiers(event.flags)))
+                delegate?.tapForwardModifiers(Self.modifiers(event.flags))
             } else if !typesText {
-                // With HID keys the tablet applies Caps Lock itself; macOS reports only the toggle.
+                // With HID keys the device applies Caps Lock itself; macOS reports only the toggle.
                 let modifiers = Self.modifiers(event.flags)
-                delegate?.tapForwardKeyboard(keyboard.press(Self.hidCapsLock, modifiers: modifiers))
-                delegate?.tapForwardKeyboard(keyboard.release(Self.hidCapsLock, modifiers: modifiers))
+                delegate?.tapForwardKeyPress(Self.hidCapsLock, modifiers: modifiers)
+                delegate?.tapForwardKeyRelease(Self.hidCapsLock, modifiers: modifiers)
             }
             // With text typing, Caps Lock is applied on the Mac when the characters are produced.
         default:
@@ -190,7 +187,7 @@ final class InputTap {
         }
         // Android repeats a held HID key by itself, so macOS auto-repeat is not forwarded.
         guard !event.isAutorepeat, let usage = usage(of: event) else { return }
-        delegate?.tapForwardKeyboard(keyboard.press(usage, modifiers: modifiers))
+        delegate?.tapForwardKeyPress(usage, modifiers: modifiers)
     }
 
     private func keyUp(_ event: TapEvent) {
@@ -198,7 +195,7 @@ final class InputTap {
             return
         }
         if let usage = usage(of: event) {
-            delegate?.tapForwardKeyboard(keyboard.release(usage, modifiers: Self.modifiers(event.flags)))
+            delegate?.tapForwardKeyRelease(usage, modifiers: Self.modifiers(event.flags))
         }
     }
 
@@ -213,8 +210,8 @@ final class InputTap {
                 delegate?.tapTypeText(pending)
                 pending = ""
             }
-            delegate?.tapForwardKeyboard(keyboard.press(key.usage, modifiers: key.shift ? [.shift] : []))
-            delegate?.tapForwardKeyboard(keyboard.release(key.usage, modifiers: modifiers))
+            delegate?.tapForwardKeyPress(key.usage, modifiers: key.shift ? [.shift] : [])
+            delegate?.tapForwardKeyRelease(key.usage, modifiers: modifiers)
         }
         if !pending.isEmpty {
             delegate?.tapTypeText(pending)

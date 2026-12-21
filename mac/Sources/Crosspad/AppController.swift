@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import CrosspadArrange
 import CrosspadCore
 
@@ -25,6 +26,9 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     private var cursorOwner = CursorOwner()
     private var devices: [String: any SharedDevice] = [:]
     private let tablet: TabletDevice
+    /// Input that arrives from another computer. The PC link will feed it later.
+    private let injector: MacInputInjector
+    private var tapInstalled = false
 
     var macHasCursor: Bool { cursorOwner.holder == nil && preferences.isEnabled }
 
@@ -32,6 +36,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         let displays = AppController.displayBounds()
         macEdge = MacEdge(displays: displays)
         tablet = TabletDevice(adb: adb, preferences: preferences)
+        injector = MacInputInjector(isISO: KBGetLayoutType(Int16(LMGetKbdType())) == kKeyboardISO)
         arrangement = DeviceArrangement(displays: displays, devices: [tablet.arrangedDevice])
         arrangeSession = ArrangementSession(arrangement: arrangement)
         arrangeWindow = ArrangementWindowController(session: arrangeSession)
@@ -43,7 +48,6 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         devices[tablet.id] = tablet
         tap.delegate = self
         tap.speed = preferences.pointerSpeed
-        tap.commandRole = preferences.commandRole
         status.onSharingChange = { [weak self] enabled in
             self?.setSharingEnabled(enabled)
         }
@@ -63,7 +67,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         }
         status.onCommandRoleChange = { [weak self] role in
             self?.preferences.commandRole = role
-            self?.tap.commandRole = role
+            self?.devices.values.forEach { $0.setCommandRole(role) }
         }
         status.onSmoothnessChange = { [weak self] smoothness in
             guard let self else { return }
@@ -77,7 +81,8 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
 
     func start() {
         sharingNotifications.start()
-        sharingNotifications.publish(isOn: preferences.isEnabled)
+        setSharingIndicator(preferences.isEnabled)
+        refreshStatus()
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -86,7 +91,17 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tablet.noteSystemWake() }
+            MainActor.assumeIsolated { self?.wakeEveryDevice() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.injector.releaseAll() }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.injector.releaseAll() }
         }
         installTap(prompt: true)
         tablet.startCableWatch()
@@ -98,16 +113,29 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
             bringCursorHome(from: device, height: nil)
         }
         tap.forwarding = false
-        tablet.shutdown()
+        injector.releaseAll()
+        for device in devices.values {
+            device.shutdown()
+        }
         sharingNotifications.publishOff()
+    }
+
+    /// The other computer's link dropped: nothing it held may stay pressed on this Mac.
+    func incomingLinkLost() {
+        injector.releaseAll()
     }
 
     // MARK: SharedDeviceHost
 
     func deviceWantsCursor(_ device: any SharedDevice, on side: TabletSide, at height: Double) -> Bool {
         guard cursorOwner.take(device.id) == .taken else { return false }
+        // Input mode belongs to whoever has the cursor, read now rather than when the device connected.
+        tap.typesText = device.typesText
+        tap.usesTouchpadScroll = device.usesTouchpadScroll
         cursor.capture()
         tap.forwarding = true
+        injector.cursorLeft()
+        refreshStatus()
         return true
     }
 
@@ -118,20 +146,15 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     func deviceDidChange(_ device: any SharedDevice) {
         rebuildArrangement()
         refreshArrangeWindow()
+        refreshStatus()
+    }
+
+    func deviceStatusChanged(_ device: any SharedDevice) {
+        refreshStatus()
     }
 
     func showStatus(_ text: String) {
         status.show(text)
-    }
-
-    func setSharingIndicator(_ enabled: Bool) {
-        status.setSharingEnabled(enabled)
-        sharingNotifications.publish(isOn: enabled)
-    }
-
-    func setInputMode(typesText: Bool, touchpad: Bool) {
-        tap.typesText = typesText
-        tap.usesTouchpadScroll = touchpad
     }
 
     func stopForwarding() {
@@ -151,11 +174,14 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
             return
         }
         Log.app.notice("Event tap installed")
+        tapInstalled = true
         tablet.start()
+        refreshStatus()
     }
 
     private func setSharingEnabled(_ enabled: Bool) {
         preferences.isEnabled = enabled
+        setSharingIndicator(enabled)
         for device in devices.values {
             device.setSharingEnabled(enabled)
         }
@@ -163,8 +189,13 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
             _ = cursorOwner.switchedOff(holder)
             tap.forwarding = false
             cursor.release(at: nil)
+            injector.cursorCameHome()
+        }
+        if !enabled {
+            injector.releaseAll()
         }
         refreshArrangeWindow()
+        refreshStatus()
     }
 
     private func setLinkMode(_ mode: TabletLinkMode) {
@@ -182,6 +213,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     private func displaysChanged() {
         MacDisplaySnapshot.invalidate()
         macEdge = MacEdge(displays: AppController.displayBounds())
+        injector.displaysChanged()
         rebuildArrangement()
         refreshArrangeWindow()
     }
@@ -209,12 +241,14 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     private func bringCursorHome(from device: any SharedDevice, height: Double?) {
         guard cursorOwner.giveBack(device.id) == .cameHome else { return }
         tap.forwarding = false
+        refreshStatus()
         if let height {
             cursor.release(at: macEdge.returnPoint(
                 y: height, from: crossingDisplay, side: crossingSide ?? device.placement.side))
         } else {
             cursor.release(at: nil)
         }
+        injector.cursorCameHome()
     }
 
     // MARK: InputTapDelegate
@@ -244,6 +278,18 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         holder?.receiveKeyboard(report)
     }
 
+    func tapForwardKeyPress(_ usage: UInt8, modifiers: MacModifiers) {
+        holder?.pressKey(usage, modifiers: modifiers).forEach { holder?.receiveKeyboard($0) }
+    }
+
+    func tapForwardKeyRelease(_ usage: UInt8, modifiers: MacModifiers) {
+        holder?.releaseKey(usage, modifiers: modifiers).forEach { holder?.receiveKeyboard($0) }
+    }
+
+    func tapForwardModifiers(_ modifiers: MacModifiers) {
+        holder?.setKeyModifiers(modifiers).forEach { holder?.receiveKeyboard($0) }
+    }
+
     func tapForwardTouchpad(_ report: [UInt8]) {
         holder?.receiveTouchpad(report)
     }
@@ -269,6 +315,25 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
 
     private var holder: (any SharedDevice)? {
         cursorOwner.holder.flatMap { devices[$0] }
+    }
+
+    private func setSharingIndicator(_ enabled: Bool) {
+        status.setSharingEnabled(enabled)
+        sharingNotifications.publish(isOn: enabled)
+    }
+
+    private func refreshStatus() {
+        guard tapInstalled || !preferences.isEnabled else { return }
+        status.show(StatusComposer.line(
+            sharingOn: preferences.isEnabled,
+            devices: devices.values.map(\.menuStatus)))
+    }
+
+    private func wakeEveryDevice() {
+        injector.releaseAll()
+        for device in devices.values {
+            device.noteSystemWake()
+        }
     }
 
     private static func displayBounds() -> [CGRect] {

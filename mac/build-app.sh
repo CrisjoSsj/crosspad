@@ -51,7 +51,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSUIElement</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Crosspad se conecta a tu tablet por Wi‑Fi en tu red local para compartir el mouse y el teclado.</string>
+    <string>Crosspad busca tu tablet y tu laptop en tu red local para compartir el mouse y el teclado.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_crosspad._tcp</string>
+    </array>
 </dict>
 </plist>
 PLIST

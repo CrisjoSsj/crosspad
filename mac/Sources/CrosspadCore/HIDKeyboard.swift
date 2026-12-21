@@ -138,9 +138,46 @@ public enum MacKeyMap {
         switch keyCode {
         case kVKISOSection: return isISO ? hidGrave : hidNonUSBackslash
         case kVKANSIGrave: return isISO ? hidNonUSBackslash : hidGrave
+        case 0x39: return 0x39 // Caps Lock
         default: return table[keyCode]
         }
     }
+
+    /// Reverse of `usage(forKeyCode:isISO:)`, including the ISO swap and the modifier keys.
+    public static func keyCode(forUsage usage: UInt8, isISO: Bool) -> UInt16? {
+        switch usage {
+        case hidGrave: return isISO ? kVKISOSection : kVKANSIGrave
+        case hidNonUSBackslash: return isISO ? kVKANSIGrave : kVKISOSection
+        case 0x39: return 0x39
+        case 0xE0: return 0x3B // Left Control
+        case 0xE1: return 0x38 // Left Shift
+        case 0xE2: return 0x3A // Left Option
+        case 0xE3: return 0x37 // Left Command
+        case 0xE4: return 0x3E // Right Control
+        case 0xE5: return 0x3C // Right Shift
+        case 0xE6: return 0x3D // Right Option
+        case 0xE7: return 0x36 // Right Command
+        default: return reverse[usage]
+        }
+    }
+
+    /// HID boot-keyboard modifier bits to the Mac modifier set.
+    public static func modifierFlags(fromHID byte: UInt8) -> MacModifiers {
+        var modifiers: MacModifiers = []
+        if byte & 0x11 != 0 { modifiers.insert(.control) }
+        if byte & 0x22 != 0 { modifiers.insert(.shift) }
+        if byte & 0x44 != 0 { modifiers.insert(.option) }
+        if byte & 0x88 != 0 { modifiers.insert(.command) }
+        return modifiers
+    }
+
+    private static let reverse: [UInt8: UInt16] = {
+        var map: [UInt8: UInt16] = [:]
+        for (keyCode, usage) in table {
+            map[usage] = keyCode
+        }
+        return map
+    }()
 
     private static let table: [UInt16: UInt8] = [
         0x00: 0x04, 0x01: 0x16, 0x02: 0x07, 0x03: 0x09, 0x04: 0x0B, 0x05: 0x0A, 0x06: 0x1D, 0x07: 0x1B,

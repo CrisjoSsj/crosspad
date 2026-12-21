@@ -23,8 +23,11 @@ final class TabletDevice: SharedDevice {
     private var returnEscape: ReturnEscape?
     /// Last menu line this device asked for, including searching and reconnecting.
     private var lastStatus: String?
+    private var problemText: String?
+    private var waitingText: String?
     /// Height of the last crossing, passed back when the Mac captures the cursor.
     private var crossingHeight = 0.5
+    private var keyboard: HIDKeyboard
 
     var placement: DevicePlacement { preferences.tabletPlacement }
 
@@ -49,10 +52,32 @@ final class TabletDevice: SharedDevice {
 
     var statusText: String? { lastStatus }
 
+    var typesText: Bool { connector.connection?.typesText ?? true }
+    var usesTouchpadScroll: Bool { connector.connection?.supportsTouchpad ?? false }
+
+    var menuStatus: DeviceMenuStatus {
+        let remote: Bool
+        if case .remote = bridge.state { remote = true } else { remote = false }
+        let ready: String?
+        if bridge.state == .local {
+            ready = placement.side == .right ? "derecho" : "izquierdo"
+        } else {
+            ready = nil
+        }
+        return DeviceMenuStatus(
+            id: id,
+            hasCursor: remote,
+            usingText: "Usando la tablet · Control+Opción+Esc para volver",
+            problemText: problemText,
+            waitingText: waitingText,
+            readyEdge: ready)
+    }
+
     init(adb: Adb, preferences: Preferences) {
         self.preferences = preferences
         connector = TabletConnector(adb: adb, preferences: preferences)
         bridge = Bridge(enabled: preferences.isEnabled)
+        keyboard = HIDKeyboard(mode: preferences.commandRole)
         connector.sharingIsOn = { [weak self] in self?.bridge.state != .off }
         // The host is attached later, so it is read when asked and not captured here.
         connector.macHasCursor = { [weak self] in self?.host?.macHasCursor == true }
@@ -103,6 +128,26 @@ final class TabletDevice: SharedDevice {
 
     func noteSystemWake() {
         connector.connection?.noteSystemWake()
+    }
+
+    func setCommandRole(_ role: CommandRole) {
+        keyboard = HIDKeyboard(mode: role)
+    }
+
+    func pressKey(_ usage: UInt8, modifiers: MacModifiers) -> [[UInt8]] {
+        [keyboard.press(usage, modifiers: modifiers)]
+    }
+
+    func releaseKey(_ usage: UInt8, modifiers: MacModifiers) -> [[UInt8]] {
+        [keyboard.release(usage, modifiers: modifiers)]
+    }
+
+    func setKeyModifiers(_ modifiers: MacModifiers) -> [[UInt8]] {
+        [keyboard.setModifiers(modifiers)]
+    }
+
+    func releaseKeyboard() -> [[UInt8]] {
+        [keyboard.releaseAll()]
     }
 
     func setSmoothness(_ smoothness: WifiSmoothness) {
@@ -205,13 +250,14 @@ final class TabletDevice: SharedDevice {
     private func connect() {
         guard bridge.state != .off, !connector.connecting, connector.connection == nil else { return }
         lastStatus = "Buscando la tablet…"
-        host?.showStatus("Buscando la tablet…")
+        waitingText = lastStatus
+        problemText = nil
+        host?.deviceStatusChanged(self)
         connector.connect()
     }
 
     private func connected(_ connection: TabletConnection, attempt: Int) {
         guard connector.connected(connection, attempt: attempt) else { return }
-        host?.setInputMode(typesText: connection.typesText, touchpad: connection.supportsTouchpad)
         if let links = connection as? TabletLinks, links.isWireless {
             preferences.lastWirelessSerial = links.serial
             if links.serial.contains(":") {
@@ -235,7 +281,9 @@ final class TabletDevice: SharedDevice {
         Log.app.error("Connection failed: \(String(describing: error), privacy: .public)")
         let text = Self.statusText(for: error, mode: preferences.linkMode)
         lastStatus = text
-        host?.showStatus(text)
+        problemText = text
+        waitingText = nil
+        host?.deviceStatusChanged(self)
         host?.deviceDidChange(self)
     }
 
@@ -243,7 +291,9 @@ final class TabletDevice: SharedDevice {
         guard attempt == connector.generation else { return }
         handle(.linkLost)
         lastStatus = "Sin conexión con la tablet. Reintentando…"
-        host?.showStatus("Sin conexión con la tablet. Reintentando…")
+        waitingText = lastStatus
+        problemText = nil
+        host?.deviceStatusChanged(self)
         host?.deviceDidChange(self)
     }
 
@@ -317,6 +367,7 @@ final class TabletDevice: SharedDevice {
         returnEscape = nil
         connector.connection?.sendMouse(dx: 0, dy: 0, wheel: 0, pan: 0, buttons: [])
         connector.connection?.sendKeyboard(HIDKeyboard.releasedReport)
+        _ = keyboard.releaseAll()
         let scan = TwoFingerScroll.scanTime(micros: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000)
         connector.connection?.sendTouchpad(HIDTouchpad.report(contacts: [], scanTime: scan))
     }
@@ -324,25 +375,26 @@ final class TabletDevice: SharedDevice {
     private func showState() {
         switch bridge.state {
         case .off:
-            host?.setSharingIndicator(false)
             lastStatus = "Desactivado"
-            host?.showStatus("Desactivado")
+            problemText = nil
+            waitingText = nil
         case .offline:
-            host?.setSharingIndicator(true)
+            break
         case .local:
-            host?.setSharingIndicator(true)
             let edge = placement.side == .right ? "derecho" : "izquierdo"
             lastStatus = "Listo: lleva el cursor al borde \(edge)"
-            host?.showStatus(lastStatus!)
+            problemText = nil
+            waitingText = nil
         case .paused:
-            host?.setSharingIndicator(true)
             lastStatus = bridge.tabletAvailability.pauseStatus
-            host?.showStatus(bridge.tabletAvailability.pauseStatus)
+            problemText = lastStatus
+            waitingText = nil
         case .remote:
-            host?.setSharingIndicator(true)
             lastStatus = "Usando la tablet · Control+Opción+Esc para volver"
-            host?.showStatus(lastStatus!)
+            problemText = nil
+            waitingText = nil
         }
+        host?.deviceStatusChanged(self)
     }
 
     private func sendMacClipboardToTablet() {

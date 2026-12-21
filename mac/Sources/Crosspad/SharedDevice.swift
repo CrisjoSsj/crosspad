@@ -9,6 +9,12 @@ protocol SharedDevice: AnyObject {
     var placement: DevicePlacement { get }
     var arrangedDevice: ArrangedDevice { get }
     var arrangementRow: ArrangementDevice { get }
+    /// Printable keys go as text when this device can type them.
+    var typesText: Bool { get }
+    /// Trackpad scrolling goes to a virtual touchpad when this device has one.
+    var usesTouchpadScroll: Bool { get }
+    /// This device's contribution to the composed menu line.
+    var menuStatus: DeviceMenuStatus { get }
 
     /// Whether this device can take the cursor at this Mac side and height.
     func canTakeCursor(on side: TabletSide, at height: Double) -> Bool
@@ -28,6 +34,13 @@ protocol SharedDevice: AnyObject {
     func pointerNearEdge()
     /// Menu line for this device. Nil leaves the current menu text alone.
     var statusText: String? { get }
+    func noteSystemWake()
+    func shutdown()
+    func setCommandRole(_ role: CommandRole)
+    func pressKey(_ usage: UInt8, modifiers: MacModifiers) -> [[UInt8]]
+    func releaseKey(_ usage: UInt8, modifiers: MacModifiers) -> [[UInt8]]
+    func setKeyModifiers(_ modifiers: MacModifiers) -> [[UInt8]]
+    func releaseKeyboard() -> [[UInt8]]
 }
 
 extension SharedDevice {
@@ -35,6 +48,7 @@ extension SharedDevice {
     func receiveText(_ text: String) {}
     func receiveGesture(_ command: HelperCommand) {}
     func pointerNearEdge() {}
+    func setCommandRole(_ role: CommandRole) {}
 }
 
 /// What a device may ask of the Mac: capture the cursor, give it back, refresh shared UI.
@@ -44,8 +58,7 @@ protocol SharedDeviceHost: AnyObject {
     func deviceWantsCursor(_ device: any SharedDevice, on side: TabletSide, at height: Double) -> Bool
     func deviceGaveCursorBack(_ device: any SharedDevice, at height: Double?)
     func deviceDidChange(_ device: any SharedDevice)
+    func deviceStatusChanged(_ device: any SharedDevice)
     func showStatus(_ text: String)
-    func setSharingIndicator(_ enabled: Bool)
-    func setInputMode(typesText: Bool, touchpad: Bool)
     func stopForwarding()
 }

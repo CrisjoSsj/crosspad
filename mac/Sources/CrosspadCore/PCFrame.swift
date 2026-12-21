@@ -8,6 +8,14 @@ public enum PCComputer: UInt8, Equatable, Sendable {
 public enum PCEdge: UInt8, Equatable, Sendable {
     case left = 1
     case right = 2
+
+    /// The PC edge that faces the Mac is the opposite of the Mac edge that faces the PC.
+    public static func facingMac(whenMacFaces side: TabletSide) -> PCEdge {
+        switch side {
+        case .right: .left
+        case .left: .right
+        }
+    }
 }
 
 public enum PCHelloMode: Equatable, Sendable {

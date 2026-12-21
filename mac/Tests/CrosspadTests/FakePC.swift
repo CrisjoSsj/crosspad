@@ -155,12 +155,18 @@ final class FakePC: @unchecked Sendable {
                 }
                 return
             }
-            send(.welcome(version: 1, availability: 1))
             if script == .closeMidFrame {
-                sendRaw([0x84])
-                connection?.cancel()
+                // Finish WELCOME first so the close is a live link cut, not a refused token.
+                connection?.send(
+                    content: Data(PCFrame.encode(.welcome(version: 1, availability: 1))),
+                    completion: .contentProcessed { [weak self] _ in
+                        self?.sendRaw([0x84])
+                        self?.connection?.cancel()
+                    }
+                )
                 return
             }
+            send(.welcome(version: 1, availability: 1))
             if script == .oversizedFrame {
                 sendRaw([0x84, 0x10, 0x01])
                 return

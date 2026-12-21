@@ -13,7 +13,7 @@ final class PCDiscovery: @unchecked Sendable {
     private let queue: DispatchQueue
     private var browser: NWBrowser?
 
-    var onHit: ((Hit) -> Void)?
+    var onHits: (([Hit]) -> Void)?
 
     init(queue: DispatchQueue) {
         self.queue = queue
@@ -39,6 +39,7 @@ final class PCDiscovery: @unchecked Sendable {
     }
 
     private func publish(_ results: Set<NWBrowser.Result>) {
+        var hits: [Hit] = []
         for result in results {
             guard case .bonjour(let txt) = result.metadata,
                   let hint = PCDiscoveryHint.parse(txt: txt.dictionary)
@@ -49,7 +50,8 @@ final class PCDiscovery: @unchecked Sendable {
             } else {
                 name = "PC"
             }
-            onHit?(Hit(name: name, hint: hint, endpoint: result.endpoint))
+            hits.append(Hit(name: name, hint: hint, endpoint: result.endpoint))
         }
+        onHits?(hits)
     }
 }

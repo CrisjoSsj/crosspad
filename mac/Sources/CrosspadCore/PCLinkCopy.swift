@@ -9,6 +9,7 @@ public enum PCLinkCopy {
 
     public static let cannotConnect =
         "No se pudo conectar con el PC. Comprueba que Crosspad esté abierto en el PC y que los dos estén en la misma red."
+    public static let noPC = "En la laptop, abre Crosspad y elige Emparejar una Mac"
     public static let certificateChanged =
         "El certificado del PC no coincide con el emparejado. Olvida este PC y vuelve a emparejarlo."
     public static let pairingMismatch =

@@ -9,6 +9,14 @@ public enum PCSessionState: Equatable, Sendable {
     case remote(entered: Bool)
     /// PC is the main one and its input is applied on the Mac.
     case active
+
+    /// True while a crossing is waiting for ENTERED or the cursor is on the other computer.
+    public var cursorIsAway: Bool {
+        switch self {
+        case .remote, .active: true
+        case .off, .offline, .idle, .paused: false
+        }
+    }
 }
 
 public enum PCSessionInput: Equatable, Sendable {
@@ -60,7 +68,7 @@ public struct PCSession: Sendable {
     public private(set) var main: PCComputer
     public var allowsPCControl: Bool
     /// Mac edge that faces the PC.
-    public let returnEdge: TabletSide
+    public private(set) var returnEdge: TabletSide
 
     private var pendingMainChange = false
     private var unsettled = false
@@ -83,6 +91,12 @@ public struct PCSession: Sendable {
         self.allowsPCControl = allowsPCControl
         self.returnEdge = returnEdge
         escape = ReturnEscape(returnEdge: returnEdge.returnEdge)
+    }
+
+    /// One fact: the Mac edge that faces the PC. The long-push escape follows it.
+    public mutating func setMacEdge(_ side: TabletSide) {
+        returnEdge = side
+        escape = ReturnEscape(returnEdge: side.returnEdge, distance: escape.distance)
     }
 
     public mutating func handle(_ input: PCSessionInput, now: TimeInterval) -> [PCSessionAction] {

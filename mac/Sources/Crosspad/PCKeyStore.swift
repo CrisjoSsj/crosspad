@@ -23,13 +23,14 @@ public final class PCKeyStore: PCStoring, @unchecked Sendable {
               let fingerprint = read(account: Self.fingerprintAccount), fingerprint.count == 32
         else { return nil }
         let name = defaults.string(forKey: Self.nameKey) ?? "PC"
-        let change = UInt32(defaults.integer(forKey: Self.changeKey))
-        let computer = PCComputer(rawValue: UInt8(defaults.integer(forKey: Self.computerKey))) ?? .mac
         return PCStoredPeer(
             token: token,
             fingerprint: fingerprint,
             name: name,
-            main: PCMainChoice(change: change, computer: computer)
+            main: PCMainChoice.stored(
+                change: defaults.integer(forKey: Self.changeKey),
+                computer: defaults.integer(forKey: Self.computerKey)
+            )
         )
     }
 
@@ -71,7 +72,6 @@ public final class PCKeyStore: PCStoring, @unchecked Sendable {
         ]
         var add = identity
         add[kSecValueData] = Data(bytes)
-        add[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         switch SecItemAdd(add as CFDictionary, nil) {
         case errSecSuccess:
             return

@@ -108,6 +108,79 @@ struct PCLinkIntegrationTests {
         #expect(world.store.load() != nil)
     }
 
+    @Test("A failed pairing ends and does not try again")
+    func failedPairingDoesNotRetry() throws {
+        let world = try World(script: .wrongCommitment)
+        defer { world.stop() }
+        world.link.pair(host: "127.0.0.1", port: world.pc.port, name: "estudio")
+        try waitUntil({
+            world.box.errors.contains(PCLinkCopy.pairingMismatch) || world.box.errors.contains(PCLinkCopy.pairingFailed)
+        })
+        let hellos = world.pc.received.filter { if case .hello = $0 { true } else { false } }.count
+        Thread.sleep(forTimeInterval: 2.2)
+        let later = world.pc.received.filter { if case .hello = $0 { true } else { false } }.count
+        #expect(later == hellos)
+        #expect(world.store.load() == nil)
+        #expect(world.box.code == nil)
+        #expect(world.box.errors.filter { $0 == PCLinkCopy.pairingMismatch || $0 == PCLinkCopy.pairingFailed }.count == 1)
+    }
+
+    @Test("Two announced PCs do not replace a pairing code")
+    func twoPCsDoNotReplaceTheCode() throws {
+        let first = try PCTestIdentity.make()
+        let second = try PCTestIdentity.make()
+        defer { PCTestIdentity.destroy(first); PCTestIdentity.destroy(second) }
+        let left = FakePC(identity: first.identity, fingerprint: first.fingerprint, script: .pairThenServe)
+        let right = FakePC(identity: second.identity, fingerprint: second.fingerprint, script: .pairThenServe)
+        try left.start()
+        try right.start()
+        defer { left.stop(); right.stop() }
+        let box = Box()
+        let link = PCLink(store: PCMemoryStore(), callbacks: box.callbacks, browse: false)
+        defer { link.stop() }
+        link.pair()
+        link.noteFound(name: "estudio", id: "aaaaaaaaaaaaaaaa", host: "127.0.0.1", port: left.port)
+        link.noteFound(name: "taller", id: "bbbbbbbbbbbbbbbb", host: "127.0.0.1", port: right.port)
+        try waitUntil({ box.found.count == 2 })
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(left.received.isEmpty)
+        #expect(right.received.isEmpty)
+        link.choosePC(id: "aaaaaaaaaaaaaaaa")
+        try waitUntil({ box.code != nil })
+        let code = box.code
+        link.noteFound(name: "estudio", id: "aaaaaaaaaaaaaaaa", host: "127.0.0.1", port: left.port)
+        link.noteFound(name: "taller", id: "bbbbbbbbbbbbbbbb", host: "127.0.0.1", port: right.port)
+        Thread.sleep(forTimeInterval: 0.4)
+        #expect(box.code == code)
+        #expect(right.received.isEmpty)
+        #expect(left.received.filter { if case .hello = $0 { true } else { false } }.count == 1)
+    }
+
+    @Test("Taking permission away while the PC is main makes the Mac the main one")
+    func revokePermissionWhileConnected() throws {
+        let world = try World(script: .pairThenServe)
+        defer { world.stop() }
+        try world.pairAndConnect()
+        world.link.allowPCControl(true)
+        world.link.chooseMain(.pc)
+        try waitUntil({ world.pc.received.contains(.main(change: 1, computer: .pc)) })
+        world.link.allowPCControl(false)
+        try waitUntil({ world.pc.received.contains { message in
+            if case .main(let change, let computer) = message { return computer == .mac && change > 1 }
+            return false
+        } })
+    }
+
+    @Test("A placement change while connected is sent at once")
+    func placementChangesWhileConnected() throws {
+        let world = try World(script: .pairThenServe)
+        defer { world.stop() }
+        try world.pairAndConnect()
+        #expect(world.pc.received.contains(.placement(.left)))
+        world.link.setMacEdge(.left)
+        try waitUntil({ world.pc.received.contains(.placement(.right)) })
+    }
+
     @Test("A frame that is too big closes the connection")
     func oversizedFrame() throws {
         let world = try World(script: .oversizedFrame)
@@ -129,14 +202,21 @@ private final class Box: @unchecked Sendable {
     private var _errors: [String] = []
     private var _code: String?
     private var _connected = false
+    private var _found: [PCFound] = []
 
     var callbacks: PCLinkCallbacks {
         PCLinkCallbacks(
             onState: { [weak self] state in self?.record(state) },
             onCode: { [weak self] code in self?.setCode(code) },
             onAction: { _ in },
-            onError: { [weak self] text in self?.record(error: text) }
+            onError: { [weak self] text in self?.record(error: text) },
+            onFound: { [weak self] found in self?.record(found) }
         )
+    }
+
+    var found: [PCFound] {
+        lock.lock(); defer { lock.unlock() }
+        return _found
     }
 
     var states: [PCLinkState] {
@@ -175,6 +255,12 @@ private final class Box: @unchecked Sendable {
     private func record(error: String) {
         lock.lock()
         _errors.append(error)
+        lock.unlock()
+    }
+
+    private func record(_ found: [PCFound]) {
+        lock.lock()
+        _found = found
         lock.unlock()
     }
 

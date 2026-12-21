@@ -44,17 +44,21 @@ public struct PCLinkDriver: Sendable {
     private var pairing: PCPairing?
     private var welcomed = false
     private var handshakeStarted: TimeInterval = 0
-    private let pcEdgeFacingMac: PCEdge
+    /// Mac edge that faces the PC. The PC edge in PLACEMENT is the opposite.
+    public private(set) var returnEdge: TabletSide
+
+    private var pcEdgeFacingMac: PCEdge {
+        PCEdge.facingMac(whenMacFaces: returnEdge)
+    }
 
     public init(
         mode: Mode,
         storedMain: PCMainChoice,
         allowsPCControl: Bool,
-        pcEdgeFacingMac: PCEdge,
         returnEdge: TabletSide = .right
     ) {
         self.mode = mode
-        self.pcEdgeFacingMac = pcEdgeFacingMac
+        self.returnEdge = returnEdge
         session = PCSession(
             main: storedMain.computer,
             allowsPCControl: allowsPCControl,
@@ -115,6 +119,23 @@ public struct PCLinkDriver: Sendable {
     public mutating func chooseMain(_ computer: PCComputer, now: TimeInterval) -> [Output] {
         guard welcomed, isSettled, !isClosed else { return [] }
         return applyMain(main.choose(computer, now: now))
+    }
+
+    /// Applies on this connection. Taking permission away while the PC is main makes the Mac main.
+    public mutating func setAllowsPCControl(_ allowed: Bool, now: TimeInterval) -> [Output] {
+        session.allowsPCControl = allowed
+        main.allowsControlByPeer = allowed
+        guard !allowed, welcomed, isSettled, !isClosed, main.main == .pc else { return [] }
+        return chooseMain(.mac, now: now)
+    }
+
+    /// A placement change while connected resends PLACEMENT with the PC edge that faces the Mac.
+    public mutating func setMacEdge(_ side: TabletSide) -> [Output] {
+        guard !isClosed else { return [] }
+        returnEdge = side
+        session.setMacEdge(side)
+        guard welcomed else { return [] }
+        return [.send(.placement(pcEdgeFacingMac))]
     }
 
     public mutating func sessionInput(_ input: PCSessionInput, now: TimeInterval) -> [Output] {

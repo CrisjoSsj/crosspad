@@ -12,6 +12,8 @@ public enum PCLinkState: Equatable, Sendable {
     case connecting
     case connected
     case lost
+    /// Certificate or token is wrong. The text stays until the person pairs again or forgets.
+    case attention(String)
 
     public var spanish: String {
         switch self {
@@ -21,7 +23,19 @@ public enum PCLinkState: Equatable, Sendable {
         case .connecting: PCLinkCopy.connecting
         case .connected: PCLinkCopy.connected
         case .lost: PCLinkCopy.lost
+        case .attention(let text): text
         }
+    }
+}
+
+/// A PC seen on the local network. The id is the Bonjour hint, not proof of identity.
+public struct PCFound: Equatable, Sendable {
+    public var name: String
+    public var id: String
+
+    public init(name: String, id: String) {
+        self.name = name
+        self.id = id
     }
 }
 
@@ -30,23 +44,33 @@ public struct PCLinkCallbacks: Sendable {
     public var onCode: @Sendable (String) -> Void
     public var onAction: @Sendable (PCSessionAction) -> Void
     public var onError: @Sendable (String) -> Void
+    public var onFound: @Sendable ([PCFound]) -> Void
 
     public init(
         onState: @escaping @Sendable (PCLinkState) -> Void = { _ in },
         onCode: @escaping @Sendable (String) -> Void = { _ in },
         onAction: @escaping @Sendable (PCSessionAction) -> Void = { _ in },
-        onError: @escaping @Sendable (String) -> Void = { _ in }
+        onError: @escaping @Sendable (String) -> Void = { _ in },
+        onFound: @escaping @Sendable ([PCFound]) -> Void = { _ in }
     ) {
         self.onState = onState
         self.onCode = onCode
         self.onAction = onAction
         self.onError = onError
+        self.onFound = onFound
     }
 }
 
 /// Public face of the Mac–PC link: start, pair, send input, and forget.
 public final class PCLink: @unchecked Sendable {
     public static let defaultPort: UInt16 = 47811
+
+    private struct Candidate {
+        var found: PCFound
+        var host: String?
+        var port: UInt16
+        var endpoint: NWEndpoint?
+    }
 
     private let queue = DispatchQueue(label: "app.crosspad.pc.link")
     private let store: PCStoring
@@ -59,6 +83,9 @@ public final class PCLink: @unchecked Sendable {
     private var connection: PCConnection?
     private var peer: PCStoredPeer?
     private var pairing = false
+    private var attemptStarted = false
+    private var pairingSawReady = false
+    private var pairingFailureText: String?
     private var running = false
     private var connected = false
     private var lastHost: String?
@@ -68,13 +95,19 @@ public final class PCLink: @unchecked Sendable {
     private var retry = PCRetryPolicy()
     private var retryWork: DispatchWorkItem?
     private var tickTimer: DispatchSourceTimer?
+    private var scheduledTick: TimeInterval = 0
     private var pathStarted = false
     private var wakeObserver: NSObjectProtocol?
     private var allowsPCControl = false
-    private var pcEdgeFacingMac: PCEdge = .left
+    /// Mac edge that faces the PC. The PC placement is the opposite.
+    private var macEdgeFacingPC: TabletSide = .right
     private var macDesktopWidth: UInt16 = 0
     private var ignoreNextPath = true
     private var connectTimeout: DispatchWorkItem?
+    private var lookTimeout: DispatchWorkItem?
+    private var candidates: [String: Candidate] = [:]
+    private var lastReportedError: String?
+    private var stuckProblem: String?
 
     public init(
         store: PCStoring = PCKeyStore(),
@@ -85,9 +118,9 @@ public final class PCLink: @unchecked Sendable {
         self.callbacks = callbacks
         browseEnabled = browse
         discovery = PCDiscovery(queue: queue)
-        discovery.onHit = { [weak self] hit in
+        discovery.onHits = { [weak self] hits in
             guard let self else { return }
-            self.queue.async { self.found(hit) }
+            self.queue.async { self.hitsChanged(hits) }
         }
     }
 
@@ -98,7 +131,6 @@ public final class PCLink: @unchecked Sendable {
             peer = store.load()
             startPathMonitor()
             observeWake()
-            startTicker()
             if peer != nil {
                 setState(.looking)
                 lookOrConnect()
@@ -112,7 +144,9 @@ public final class PCLink: @unchecked Sendable {
         queue.async { [self] in
             running = false
             pairing = false
+            attemptStarted = false
             retryWork?.cancel()
+            lookTimeout?.cancel()
             discovery.stop()
             closeConnection()
             stopTicker()
@@ -124,18 +158,44 @@ public final class PCLink: @unchecked Sendable {
         queue.async { [self] in
             running = true
             pairing = true
+            attemptStarted = host != nil
+            pairingSawReady = false
+            pairingFailureText = nil
+            lastReportedError = nil
+            stuckProblem = nil
             peerName = name
             lastHost = host
             lastPort = port
             lastEndpoint = nil
+            candidates = [:]
             startPathMonitor()
             observeWake()
-            startTicker()
             setState(.pairing)
+            publishFound()
+            refreshTicker()
             if let host {
                 open(host: host, port: port, pinned: nil, mode: pairingMode())
             } else {
                 updateBrowsing()
+                armLookTimeout()
+            }
+        }
+    }
+
+    /// Connects to the PC the person picked from the list. Later browse hits do not replace it.
+    public func choosePC(id: String) {
+        queue.async { [self] in
+            guard pairing, !attemptStarted, let candidate = candidates[id] else { return }
+            attemptStarted = true
+            lookTimeout?.cancel()
+            peerName = candidate.found.name
+            lastHost = candidate.host
+            lastPort = candidate.port
+            lastEndpoint = candidate.endpoint
+            if let host = candidate.host {
+                open(host: host, port: candidate.port, pinned: nil, mode: pairingMode())
+            } else if let endpoint = candidate.endpoint {
+                open(endpoint: endpoint, pinned: nil, mode: pairingMode())
             }
         }
     }
@@ -149,21 +209,29 @@ public final class PCLink: @unchecked Sendable {
     public func cancelPairing() {
         queue.async { [self] in
             apply(driver?.cancelPairing(now: now()) ?? [])
-            pairing = false
+            if pairing {
+                finishFailedPairing(text: pairingFailureText ?? PCLinkCopy.pairingCancelled)
+            }
             closeConnection()
             updateBrowsing()
+            refreshTicker()
         }
     }
 
     public func forget() {
         queue.async { [self] in
             pairing = false
+            attemptStarted = false
+            stuckProblem = nil
+            lastReportedError = nil
+            lookTimeout?.cancel()
             closeConnection()
             try? store.forget()
             peer = nil
             retry.reset()
             updateBrowsing()
-            setState(running ? .stopped : .stopped)
+            refreshTicker()
+            setState(.stopped)
         }
     }
 
@@ -173,22 +241,39 @@ public final class PCLink: @unchecked Sendable {
         }
     }
 
+    /// One entry for crossings, emergency, pointer moves, lock and the cursor being pushed out.
+    public func handle(_ input: PCSessionInput) {
+        queue.async { [self] in
+            apply(driver?.sessionInput(input, now: now()) ?? [])
+        }
+    }
+
+    /// Input leaves only while the Mac cursor is on the PC and ENTERED has arrived.
     public func send(_ message: PCMessage) {
         queue.async { [self] in
             guard connected, driver?.isSettled == true else { return }
-            connection?.send(message)
+            guard case .remote(entered: true) = driver?.session.state else { return }
+            switch message {
+            case .move, .buttons, .keys, .scroll:
+                connection?.send(message)
+            default:
+                break
+            }
         }
     }
 
     public func allowPCControl(_ allowed: Bool) {
         queue.async { [self] in
             allowsPCControl = allowed
+            apply(driver?.setAllowsPCControl(allowed, now: now()) ?? [])
         }
     }
 
-    public func setPCEdgeFacingMac(_ edge: PCEdge) {
+    /// Mac edge that faces the PC. The PC is told the opposite edge at once if connected.
+    public func setMacEdge(_ side: TabletSide) {
         queue.async { [self] in
-            pcEdgeFacingMac = edge
+            macEdgeFacingPC = side
+            apply(driver?.setMacEdge(side) ?? [])
         }
     }
 
@@ -210,11 +295,32 @@ public final class PCLink: @unchecked Sendable {
         }
     }
 
+    /// Loopback tests inject a found PC without asking for local-network permission.
+    func noteFound(name: String, id: String, host: String, port: UInt16) {
+        queue.async { [self] in
+            guard pairing else { return }
+            candidates[id] = Candidate(
+                found: PCFound(name: name, id: id),
+                host: host,
+                port: port,
+                endpoint: nil
+            )
+            lookTimeout?.cancel()
+            publishFound()
+        }
+    }
+
     private func lookOrConnect() {
         guard running else { return }
         if pairing {
+            guard attemptStarted else {
+                updateBrowsing()
+                return
+            }
             if let lastHost {
                 open(host: lastHost, port: lastPort, pinned: nil, mode: pairingMode())
+            } else if let lastEndpoint {
+                open(endpoint: lastEndpoint, pinned: nil, mode: pairingMode())
             } else {
                 updateBrowsing()
             }
@@ -236,15 +342,29 @@ public final class PCLink: @unchecked Sendable {
         }
     }
 
-    private func found(_ hit: PCDiscovery.Hit) {
+    private func hitsChanged(_ hits: [PCDiscovery.Hit]) {
         guard running, !connected else { return }
         if pairing {
-            peerName = hit.name
-            lastEndpoint = hit.endpoint
-            open(endpoint: hit.endpoint, pinned: nil, mode: pairingMode())
+            var next: [String: Candidate] = [:]
+            for hit in hits {
+                next[hit.hint.id] = Candidate(
+                    found: PCFound(name: hit.name, id: hit.hint.id),
+                    host: nil,
+                    port: Self.defaultPort,
+                    endpoint: hit.endpoint
+                )
+            }
+            candidates = next
+            if candidates.isEmpty {
+                armLookTimeout()
+            } else {
+                lookTimeout?.cancel()
+            }
+            publishFound()
             return
         }
-        guard let peer, hit.hint.matches(fingerprint: peer.fingerprint) else { return }
+        guard let peer else { return }
+        guard let hit = hits.first(where: { $0.hint.matches(fingerprint: peer.fingerprint) }) else { return }
         peerName = hit.name
         lastEndpoint = hit.endpoint
         setState(.connecting)
@@ -280,10 +400,12 @@ public final class PCLink: @unchecked Sendable {
         connection.start()
         armConnectTimeout()
         updateBrowsing()
+        refreshTicker()
     }
 
     private func ready(_ fingerprint: [UInt8]) {
         connectTimeout?.cancel()
+        if pairing { pairingSawReady = true }
         apply(driver?.tlsReady(fingerprint: fingerprint, now: now()) ?? [])
     }
 
@@ -298,22 +420,41 @@ public final class PCLink: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + 5, execute: work)
     }
 
+    private func armLookTimeout() {
+        lookTimeout?.cancel()
+        guard pairing, !attemptStarted, candidates.isEmpty else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.pairing, !self.attemptStarted, self.candidates.isEmpty else { return }
+            self.finishFailedPairing(text: PCLinkCopy.noPC)
+            self.updateBrowsing()
+            self.refreshTicker()
+        }
+        lookTimeout = work
+        queue.asyncAfter(deadline: .now() + 5, execute: work)
+    }
+
     private func ended(_ ending: PCConnection.Ending) {
         let wasPairing = pairing
-        apply(driver?.peerClosed() ?? [])
+        // A refused pin never reached the driver handshake; do not also call it a wrong token.
+        if ending != .certificateRejected {
+            apply(driver?.peerClosed() ?? [])
+        }
         connected = false
         connection = nil
         driver = nil
         if ending == .certificateRejected {
-            callbacks.onError(PCLinkCopy.certificateChanged)
-        } else if wasPairing, peer == nil {
-            callbacks.onError(PCLinkCopy.pairingFailed)
+            stick(PCLinkCopy.certificateChanged)
+        } else if wasPairing, pairing {
+            finishFailedPairing(text: pairingFailureText ?? (pairingSawReady ? PCLinkCopy.pairingFailed : PCLinkCopy.noPC))
         }
-        if running, peer != nil || pairing {
-            setState(.lost)
+        if running, peer != nil, !pairing {
+            if stuckProblem == nil {
+                setState(.lost)
+            }
             scheduleRetry(immediate: false)
         }
         updateBrowsing()
+        refreshTicker()
     }
 
     private func apply(_ outputs: [PCLinkDriver.Output]) {
@@ -337,9 +478,10 @@ public final class PCLink: @unchecked Sendable {
                     try store.save(saved)
                     peer = saved
                     pairing = false
+                    attemptStarted = false
                     stored = true
                 } catch {
-                    callbacks.onError(PCLinkCopy.storeFailed)
+                    reportOnce(PCLinkCopy.storeFailed)
                 }
             case .session(let action):
                 callbacks.onAction(action)
@@ -352,10 +494,19 @@ public final class PCLink: @unchecked Sendable {
             case .connected:
                 connected = true
                 retry.reset()
+                stuckProblem = nil
+                lastReportedError = nil
                 setState(.connected)
                 updateBrowsing()
             case .error(let problem):
-                callbacks.onError(Self.spanish(problem))
+                let text = Self.spanish(problem)
+                reportOnce(text)
+                if pairing {
+                    pairingFailureText = text
+                }
+                if problem == .authFailed {
+                    stick(text)
+                }
             case .close:
                 shouldClose = true
             }
@@ -365,8 +516,12 @@ public final class PCLink: @unchecked Sendable {
             closeConnection()
             if stored {
                 lookOrConnect()
-            } else if running, peer != nil || pairing {
-                setState(.lost)
+            } else if pairing {
+                finishFailedPairing(text: pairingFailureText ?? (pairingSawReady ? PCLinkCopy.pairingFailed : PCLinkCopy.noPC))
+            } else if running, peer != nil {
+                if stuckProblem == nil {
+                    setState(.lost)
+                }
                 scheduleRetry(immediate: false)
             }
             updateBrowsing()
@@ -374,6 +529,22 @@ public final class PCLink: @unchecked Sendable {
             closeConnection()
             lookOrConnect()
         }
+        refreshTicker()
+    }
+
+    private func finishFailedPairing(text: String) {
+        pairing = false
+        attemptStarted = false
+        retryWork?.cancel()
+        lookTimeout?.cancel()
+        reportOnce(text)
+        setState(.attention(text))
+    }
+
+    private func stick(_ text: String) {
+        stuckProblem = text
+        reportOnce(text)
+        setState(.attention(text))
     }
 
     private func closeConnection() {
@@ -392,7 +563,7 @@ public final class PCLink: @unchecked Sendable {
             mode: mode,
             storedMain: peer?.main ?? PCMainChoice(change: 0, computer: .mac),
             allowsPCControl: allowsPCControl,
-            pcEdgeFacingMac: pcEdgeFacingMac
+            returnEdge: macEdgeFacingPC
         )
         _ = driver.sessionInput(.desktopWidth(macDesktopWidth), now: now())
         return driver
@@ -415,9 +586,14 @@ public final class PCLink: @unchecked Sendable {
         }
     }
 
+    private func publishFound() {
+        let list = candidates.values.map(\.found).sorted { $0.name < $1.name }
+        callbacks.onFound(list)
+    }
+
     private func scheduleRetry(immediate: Bool) {
         retryWork?.cancel()
-        guard running, !connected, peer != nil || pairing else { return }
+        guard running, !connected, peer != nil, !pairing else { return }
         let wait = immediate ? 0 : retry.nextWait()
         let work = DispatchWorkItem { [weak self] in
             self?.lookOrConnect()
@@ -426,10 +602,25 @@ public final class PCLink: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + wait, execute: work)
     }
 
-    private func startTicker() {
-        guard tickTimer == nil else { return }
+    private func refreshTicker() {
+        let live = running && (pairing || connected)
+        guard live else {
+            stopTicker()
+            scheduledTick = 0
+            return
+        }
+        let away = driver?.session.state.cursorIsAway ?? false
+        let interval = PCLinkPace.interval(cursorAway: away)
+        let leeway = PCLinkPace.leeway(cursorAway: away)
+        if tickTimer != nil, scheduledTick == interval { return }
+        stopTicker()
+        scheduledTick = interval
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 0.25, repeating: 0.25)
+        timer.schedule(
+            deadline: .now() + interval,
+            repeating: interval,
+            leeway: .milliseconds(Int((leeway * 1000).rounded()))
+        )
         timer.setEventHandler { [weak self] in
             guard let self, self.connected || self.pairing else { return }
             self.apply(self.driver?.tick(now: self.now()) ?? [])
@@ -482,7 +673,22 @@ public final class PCLink: @unchecked Sendable {
     }
 
     private func setState(_ state: PCLinkState) {
+        if let stuckProblem {
+            switch state {
+            case .connected, .stopped, .pairing, .showingCode:
+                callbacks.onState(state)
+            default:
+                callbacks.onState(.attention(stuckProblem))
+            }
+            return
+        }
         callbacks.onState(state)
+    }
+
+    private func reportOnce(_ text: String) {
+        guard lastReportedError != text else { return }
+        lastReportedError = text
+        callbacks.onError(text)
     }
 
     private static func spanish(_ problem: PCLinkDriver.Problem) -> String {

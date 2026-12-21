@@ -12,8 +12,7 @@ struct PCLinkDriverTests {
         PCLinkDriver(
             mode: .pairing(macNonce: macNonce, token: token),
             storedMain: PCMainChoice(change: 0, computer: .mac),
-            allowsPCControl: false,
-            pcEdgeFacingMac: .left
+            allowsPCControl: false
         )
     }
 
@@ -21,8 +20,7 @@ struct PCLinkDriverTests {
         PCLinkDriver(
             mode: .authenticate(token: token),
             storedMain: PCMainChoice(change: 0, computer: .mac),
-            allowsPCControl: false,
-            pcEdgeFacingMac: .left
+            allowsPCControl: false
         )
     }
 

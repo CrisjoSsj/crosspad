@@ -319,7 +319,48 @@ Each one is done with the real devices, and the result is written here with the 
 
 ### Ready for the joint test
 
-_To be filled in by the Windows agent._
+Slice 3 is in commit `897f560` on this branch (`feat(windows): add the walking skeleton of the Windows app`). Checked on the laptop on 2026-12-21, with `crosspad-probe` playing the Mac over loopback.
+
+**How to start it**
+
+```bash
+cd windows
+cargo build --release --bin crosspad
+target/release/crosspad.exe        # tray app, one instance at a time
+```
+
+`cargo run --example crosspad-probe -- pair` and `-- square` play the Mac. A debug build started with `--test-pairing` opens pairing on loopback only, without the network or the firewall.
+
+**What it shows**
+
+- A blue tray icon, grey when switched off. The menu: status text, _Compartir con la Mac_, _Equipo principal_ (only the Mac can be chosen in this slice), _Emparejar una Mac_, _Marcar la red como privada…_ while the network is public, _Salir_.
+- _Emparejar una Mac_ explains the firewall question first. On a public network it does not listen and links to the Windows setting. On a private one it listens on the network, registers `_crosspad._tcp` and accepts pairing for two minutes.
+- The code dialog: _Código: 123 456_, _Coincide_ and _Cancelar_. _Coincide_ is the default button, so Enter confirms. In MSAA both are push buttons with the default action "press", which Narrator reads as buttons.
+- Until a Mac is paired, and whenever the network is public, the app listens on loopback only.
+
+**Measured with the probe**
+
+| What | Result |
+| --- | --- |
+| Pairing | Same code on both sides, confirmed with Enter on the dialog, token stored, the probe pins the certificate. |
+| Reconnecting | HELLO mode 1, WELCOME, both settle with MAIN and MAIN_OK, then PLACEMENT left. |
+| Enter | ENTERED in 2 ms, width 1920; the cursor lands at the left edge, mid-height. |
+| Square of 4 × 300 px in 10 px moves | 0 px error at every corner, in three runs. A fourth run drifted because the laptop's own touchpad was used meanwhile, which is expected: moves are added to the real position. |
+| Return | RETURN when pushed past the left edge; entered at 32768, returned at 32798 (half a pixel of rounding on a 1080-pixel screen). |
+| Release build | `crosspad.exe` 1.48 MB; 2.4 MB private memory and 0 % processor over 30 s, waiting without a connection. |
+
+**For the Mac side**
+
+- Send PING only after WELCOME. Before WELCOME any frame other than the handshake closes the connection; the probe first did it wrong.
+- The laptop's Wi-Fi is marked as public. Before the joint test, the person marks it as private in Windows Settings, then chooses _Emparejar una Mac_ and answers _Permitir_ to the firewall.
+
+**Known not to work yet, or not checked**
+
+- Not checked: reaching the port from another computer, the mDNS record seen from the Mac, and absolute moves with two monitors (the laptop has one screen).
+- Clicks, keys and scrolling are wired to `SendInput` but were not exercised by the probe; that is slice 4, together with key repeat.
+- Lock and sleep give the cursor back; an administrator window in front and the UAC prompt do not yet (slice 5).
+- The PC cannot be the main one yet: no hooks (slice 6).
+- _Abrir al iniciar Windows_ is not in the menu yet (slice 7).
 
 ### Question for the Mac side
 

@@ -84,6 +84,18 @@ Neither USB nor Wi-Fi says where a device is, so the person places it in the _Or
 
 `MacEdge` finds the push: any display edge counts where no other display continues, and the cursor returns to the display it left. `MacCrossing` joins both, and refuses to cross while a mouse button is held, because the Mac would never see it released. The helper puts its return strip on the edge that faces the Mac.
 
+## Sharing with a Windows laptop
+
+The protocol, the pairing and the Windows side are in [windows-client.md](windows-client.md). On the Mac:
+
+- `CursorOwner` lets one device at a time have the Mac's cursor. `AppController` owns the tap, the cursor and the arrangement; each machine is a `SharedDevice` (`TabletDevice`, `PCDevice`).
+- `PCLink` owns the TLS connection, the retries and what must outlive a connection: main computer, permission, desktop width, whether the Mac is locked. Each connection gets a new `PCLinkDriver`, a pure type that decides every frame through `PCSession` (cursor), `PCMainControl` (main computer) and `PCPairing`. However the connection ends, the session gives the cursor back and releases what is held.
+- `PCController` holds the pairing window, the menu lines and the question before the laptop may control this Mac.
+
+When the laptop is the main one, `MacInputInjector` posts its input as CGEvents. Those events pass through Crosspad's own tap, so the laptop's cursor can go on to the tablet with the Mac as the bridge, and nothing changes on Windows. For that reason ENTERED tells the laptop the width of the Mac's displays plus the tablet, and when the laptop leaves or comes in again, the tablet gives the cursor back first.
+
+A locked Mac, or one showing another person's session, refuses to be controlled. Keys go to Windows as keys (`WindowsKeyboard`), since Windows applies its own layout.
+
 ## Input translation
 
 - **Motion**: Mac deltas scaled by the chosen pointer speed (`MotionScaler`), since Android accelerates them again.

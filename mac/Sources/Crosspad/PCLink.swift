@@ -216,6 +216,7 @@ public final class PCLink: @unchecked Sendable {
                 finishFailedPairing(text: pairingFailureText ?? PCLinkCopy.pairingCancelled)
             }
             closeConnection()
+            restIfUnpaired()
             updateBrowsing()
             refreshTicker()
         }
@@ -232,6 +233,7 @@ public final class PCLink: @unchecked Sendable {
             try? store.forget()
             peer = nil
             retry.reset()
+            restIfUnpaired()
             updateBrowsing()
             refreshTicker()
             setState(.stopped)
@@ -544,6 +546,26 @@ public final class PCLink: @unchecked Sendable {
         lookTimeout?.cancel()
         reportOnce(text)
         setState(.attention(text))
+        restIfUnpaired()
+    }
+
+    /// After a pairing that did not stick, an unpaired Mac goes back to costing nothing.
+    private func restIfUnpaired() {
+        guard peer == nil, !pairing else { return }
+        running = false
+        retryWork?.cancel()
+        lookTimeout?.cancel()
+        discovery.stop()
+        stopTicker()
+        if pathStarted {
+            pathMonitor.cancel()
+            pathStarted = false
+            ignoreNextPath = true
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
     }
 
     private func stick(_ text: String) {

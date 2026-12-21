@@ -124,11 +124,9 @@ final class PCDevice: SharedDevice {
             lastButtons = mask
             link.handle(.macInput(.buttons(mask)))
         }
-        if wheel != 0 || pan != 0 {
-            let notches = PCScroll.notches(vertical: wheel, horizontal: pan)
-            link.handle(.macInput(.scroll(
-                vertical: Int16(clamping: notches.vertical), horizontal: Int16(clamping: notches.horizontal))))
-        }
+        // Scroll reaches the PC only as pixels, so a trackpad swipe is not also counted as wheel ticks.
+        _ = wheel
+        _ = pan
     }
 
     func receivePixelScroll(vertical: Double, horizontal: Double, momentum: Bool) {
@@ -198,6 +196,7 @@ final class PCDevice: SharedDevice {
     }
 
     func noteMain(_ computer: PCComputer) {
+        guard main != computer else { return }
         main = computer
         host?.deviceDidChange(self)
     }

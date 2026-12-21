@@ -78,9 +78,10 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
         session.step = flow.showCode(code)
     }
 
-    func notePaired(name: String) {
+    func notePaired() {
+        if case .done = session.step { return }
         session.step = flow.paired()
-        onPaired?(name)
+        onPaired?(flow.chosenName.isEmpty ? "Laptop" : flow.chosenName)
     }
 
     func noteFailed(_ reason: String) {
@@ -89,6 +90,7 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard !closingOnPurpose else { return }
+        if case .done = session.step { return }
         cancelAttempt()
     }
 

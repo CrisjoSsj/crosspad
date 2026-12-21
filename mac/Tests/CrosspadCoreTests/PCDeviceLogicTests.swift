@@ -47,6 +47,18 @@ struct PCDeviceLogicTests {
         #expect(PCScroll.notches(vertical: 1, horizontal: -2) == (vertical: 120, horizontal: -240))
     }
 
+    @Test("One wheel notch is 24 points, the same size the trackpad uses")
+    func wheelNotchIsTwentyFourPoints() {
+        #expect(PCScroll.pixels(forWheelLines: 1) == 24)
+        #expect(PCScroll.pixels(forWheelLines: -2) == -48)
+    }
+
+    @Test("A continuous trackpad swipe is sent as pixels, not also as wheel notches")
+    func continuousScrollUsesPixelsOnly() {
+        #expect(!PCScroll.sendsWheelTicks(continuous: true))
+        #expect(PCScroll.sendsWheelTicks(continuous: false))
+    }
+
     @Test("The first PC placement goes on the side the tablet does not use")
     func firstSideIsTheFreeOne() {
         #expect(PCPlacement.firstSide(tabletSide: .right) == .left)
@@ -59,6 +71,8 @@ struct PCDeviceLogicTests {
         let tablet = CGRect(x: -1000, y: 100, width: 1000, height: 625)
         #expect(PCDesktop.width(displays: [mac], devices: [tablet]) == 2440)
         #expect(PCDesktop.width(displays: [mac], devices: []) == 1440)
+        let laptop = CGRect(x: 1440, y: 0, width: 1440, height: 900)
+        #expect(PCDesktop.width(displays: [mac], devices: [tablet, laptop]) == 3880)
     }
 
     @Test("Until a PC is paired there is no arrangement row and the link stays off")

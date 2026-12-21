@@ -57,6 +57,15 @@ public struct PCScroll: Sendable {
     public static func notches(vertical: Int, horizontal: Int) -> (vertical: Int, horizontal: Int) {
         (vertical * Int(unitsPerNotch), horizontal * Int(unitsPerNotch))
     }
+
+    public static func pixels(forWheelLines lines: Int) -> Double {
+        Double(lines) * pointsPerNotch
+    }
+
+    /// Continuous events already arrive as pixels. Sending the wheel ticks as well would double the PC scroll.
+    public static func sendsWheelTicks(continuous: Bool) -> Bool {
+        !continuous
+    }
 }
 
 /// The PC sits beside the Mac. The first time, it takes the side the tablet does not use.

@@ -259,6 +259,10 @@ final class InputTap {
         } else {
             vertical = event.scrollLines.vertical
             horizontal = event.scrollLines.horizontal
+            delegate?.tapForwardPixelScroll(
+                vertical: PCScroll.pixels(forWheelLines: vertical),
+                horizontal: PCScroll.pixels(forWheelLines: horizontal),
+                momentum: false)
         }
         guard vertical != 0 || horizontal != 0 else { return }
         // macOS reports leftward content motion as positive; HID pan is positive to the right.

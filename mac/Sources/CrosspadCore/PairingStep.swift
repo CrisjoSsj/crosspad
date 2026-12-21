@@ -22,15 +22,16 @@ public enum PairingStep: Equatable, Sendable {
 /// From PC link callbacks and the person's choices to the pairing window.
 public struct PairingFlow: Sendable {
     public private(set) var cancelled = false
+    /// Name of the PC the person picked. Empty until then.
+    public private(set) var chosenName = ""
     private var step: PairingStep?
-    private var name = ""
     private var code = ""
 
     public init() {}
 
     public mutating func open() -> PairingStep {
         cancelled = false
-        name = ""
+        chosenName = ""
         code = ""
         step = .searching([])
         return .searching([])
@@ -46,25 +47,25 @@ public struct PairingFlow: Sendable {
         guard case .searching(let list) = step, let candidate = list.first(where: { $0.id == id }) else {
             return current
         }
-        name = candidate.name
-        step = .connecting(name: name)
-        return .connecting(name: name)
+        chosenName = candidate.name
+        step = .connecting(name: chosenName)
+        return .connecting(name: chosenName)
     }
 
     public mutating func showCode(_ code: String) -> PairingStep {
         self.code = code
-        step = .code(code, name: name)
-        return .code(code, name: name)
+        step = .code(code, name: chosenName)
+        return .code(code, name: chosenName)
     }
 
     public mutating func confirm() -> PairingStep {
-        step = .waitingForPeer(code, name: name)
-        return .waitingForPeer(code, name: name)
+        step = .waitingForPeer(code, name: chosenName)
+        return .waitingForPeer(code, name: chosenName)
     }
 
     public mutating func paired() -> PairingStep {
-        step = .done(name: name)
-        return .done(name: name)
+        step = .done(name: chosenName)
+        return .done(name: chosenName)
     }
 
     public mutating func fail(_ reason: String) -> PairingStep {

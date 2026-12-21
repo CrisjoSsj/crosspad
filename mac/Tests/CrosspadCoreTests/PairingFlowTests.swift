@@ -42,6 +42,7 @@ struct PairingFlowTests {
         #expect(flow.showCode("944352") == .code("944352", name: "Laptop de la sala"))
         #expect(flow.confirm() == .waitingForPeer("944352", name: "Laptop de la sala"))
         #expect(flow.paired() == .done(name: "Laptop de la sala"))
+        #expect(flow.chosenName == "Laptop de la sala")
     }
 
     @Test("A failure keeps the Spanish reason and retry starts searching again")

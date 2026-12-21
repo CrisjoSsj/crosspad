@@ -234,14 +234,14 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         var rows = [tablet.arrangementRow]
         if pc.showsRow { rows.append(pc.arrangementRow) }
         arrangeSession.devices = rows
-        let beyond = arrangement.frame(of: tablet.id).map { [$0] } ?? []
+        let beyond = arrangedDevices().compactMap { arrangement.frame(of: $0.id) }
         pc.setDesktop(displays: current, devices: beyond)
         refreshPCMenu()
     }
 
     func pcLinkState(_ state: PCLinkState) {
         pc.handleLink(state: state, code: nil, error: nil, found: [])
-        if state == .connected, pairing.isShowing { pairing.notePaired(name: preferences.pcName ?? "Laptop") }
+        if state == .connected, pairing.isShowing { pairing.notePaired() }
         if case .attention(let text) = state { pairing.noteFailed(text) }
         refreshPCMenu()
     }
@@ -278,12 +278,14 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     }
 
     private func refreshPCMenu() {
+        let main = PCKeyStore().load()?.main.computer ?? .mac
+        pc.noteMain(main)
         pcMenu.refresh(
             paired: preferences.pcIsPaired,
             name: PCArrangementStatus.name(preferences.pcName ?? "Laptop"),
             status: pc.statusText ?? "Sin conexión",
             allowsControl: preferences.pcAllowsControl,
-            main: PCKeyStore().load()?.main.computer ?? .mac,
+            main: main,
             connected: pc.arrangementRow.isConnected)
     }
 

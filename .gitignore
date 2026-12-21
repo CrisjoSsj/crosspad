@@ -4,3 +4,4 @@ mac/build/
 android/build/
 *.keystore
 *.jks
+windows/target/

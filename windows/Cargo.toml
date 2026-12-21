@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crosspad-core"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3
+# Unwinding lets a panicking thread run the code that releases held input.
+panic = "unwind"

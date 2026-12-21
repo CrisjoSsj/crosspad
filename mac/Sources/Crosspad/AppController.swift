@@ -324,7 +324,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
     }
 
     func tapForwardPixelScroll(vertical: Double, horizontal: Double, momentum: Bool) {
-        holder?.receivePixelScroll(vertical: vertical, horizontal: -horizontal, momentum: momentum)
+        holder?.receivePixelScroll(vertical: vertical, horizontal: horizontal, momentum: momentum)
     }
 
     func tapForwardKeyboard(_ report: [UInt8]) {

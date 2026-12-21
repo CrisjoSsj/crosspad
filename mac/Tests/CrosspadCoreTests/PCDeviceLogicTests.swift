@@ -59,6 +59,24 @@ struct PCDeviceLogicTests {
         #expect(PCScroll.sendsWheelTicks(continuous: false))
     }
 
+    @Test("Mac scroll keeps the vertical direction and flips CGEvent horizontal, which is positive to the left")
+    func macScrollMatchesProtocolSigns() {
+        let upRight = PCScroll.fromMac(vertical: 8, horizontal: -4)
+        #expect(upRight.vertical == 8)
+        #expect(upRight.horizontal == 4)
+        let downLeft = PCScroll.fromMac(vertical: -3, horizontal: 6)
+        #expect(downLeft.vertical == -3)
+        #expect(downLeft.horizontal == -6)
+    }
+
+    @Test("Each keyboard report becomes its own KEYS frame, in order")
+    func keyboardReportsStayInOrder() {
+        let first: [UInt8] = [0x02, 0, 0x04, 0, 0, 0, 0, 0]
+        let second: [UInt8] = [0x02, 0, 0, 0, 0, 0, 0, 0]
+        #expect(PCKeyboard.frames(from: [first, second]) == [PCWire.keys(first), PCWire.keys(second)])
+        #expect(PCKeyboard.frames(from: [first]) == [PCWire.keys(first)])
+    }
+
     @Test("The first PC placement goes on the side the tablet does not use")
     func firstSideIsTheFreeOne() {
         #expect(PCPlacement.firstSide(tabletSide: .right) == .left)

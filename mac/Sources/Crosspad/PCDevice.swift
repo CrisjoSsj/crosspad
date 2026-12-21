@@ -130,13 +130,21 @@ final class PCDevice: SharedDevice {
     }
 
     func receivePixelScroll(vertical: Double, horizontal: Double, momentum: Bool) {
-        let delta = scroll.add(verticalPixels: vertical, horizontalPixels: horizontal, momentum: momentum)
+        let mac = PCScroll.fromMac(vertical: vertical, horizontal: horizontal)
+        let delta = scroll.add(verticalPixels: mac.vertical, horizontalPixels: mac.horizontal, momentum: momentum)
         guard delta.vertical != 0 || delta.horizontal != 0 else { return }
         link.handle(.macInput(.scroll(vertical: delta.vertical, horizontal: delta.horizontal)))
     }
 
     func receiveKeyboard(_ report: [UInt8]) {
-        link.handle(.macInput(.keys(PCWire.keys(report))))
+        sendKeys([report])
+    }
+
+    /// One KEYS frame per report, in order. WindowsKeyboard can return several for one press.
+    func sendKeys(_ reports: [[UInt8]]) {
+        for report in PCKeyboard.frames(from: reports) {
+            link.handle(.macInput(.keys(report)))
+        }
     }
 
     func releaseCursor(at height: Double?) {

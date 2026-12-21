@@ -66,6 +66,22 @@ public struct PCScroll: Sendable {
     public static func sendsWheelTicks(continuous: Bool) -> Bool {
         !continuous
     }
+
+    /// macOS already applied natural scrolling. Protocol positive is up and right; CGEvent horizontal is positive to the left.
+    public static func fromMac(vertical: Double, horizontal: Double) -> (vertical: Double, horizontal: Double) {
+        (vertical, -horizontal)
+    }
+}
+
+/// Turns Mac keyboard reports into KEYS frames. After the merge, replace `passthrough` with WindowsKeyboard.
+public enum PCKeyboard {
+    public static func passthrough(_ reports: [[UInt8]]) -> [[UInt8]] {
+        reports.map(PCWire.keys)
+    }
+
+    public static func frames(from reports: [[UInt8]]) -> [[UInt8]] {
+        passthrough(reports)
+    }
 }
 
 /// The PC sits beside the Mac. The first time, it takes the side the tablet does not use.

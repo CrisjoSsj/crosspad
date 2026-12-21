@@ -50,6 +50,18 @@ struct PCDeviceTests {
         #expect(!world.device.menuStatus.hasCursor)
     }
 
+    @Test("Without a link nothing stays away or pressed, even if the session never said so")
+    func losingTheLinkAlwaysReleases() {
+        world.device.noteLink(.connected)
+        world.device.handle(action: .captureMac)
+        world.log.lines = []
+        world.device.noteLink(.lost)
+        #expect(world.log.lines == ["release input", "stop forwarding", "gave back in place"])
+        #expect(!world.device.menuStatus.hasCursor)
+        world.device.noteLink(.looking)
+        #expect(world.log.lines.count == 3)
+    }
+
     @Test("Moves, buttons, scroll and keys from the laptop are applied here")
     func laptopInputIsApplied() {
         world.device.handle(action: .applyMove(dx: 5, dy: -3))

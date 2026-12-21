@@ -125,6 +125,11 @@ final class PCDevice: SharedDevice {
 
     func noteLink(_ state: PCLinkState) {
         linkState = state
+        if !isConnected, hasMacCursor || controlsMac {
+            // The session normally did this already. Without a link, the emergency shortcut could not.
+            input.releaseAll()
+            release(height: nil)
+        }
         host?.deviceDidChange(self)
     }
 

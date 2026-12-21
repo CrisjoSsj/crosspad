@@ -129,4 +129,27 @@ struct PCLinkDriverTests {
         _ = driver.sessionInput(.desktopLocked(false), now: 1.2)
         #expect(driver.receive(asked, now: 1.3).contains(.send(.mainOK(change: 1))))
     }
+
+    @Test("A damaged frame with the cursor on the PC gives it back", arguments: [PCComputer.mac, .pc])
+    func damagedFrameGivesTheCursorBack(main: PCComputer) {
+        var driver = PCLinkDriver(
+            mode: .authenticate(token: [UInt8](repeating: 0x44, count: 32)),
+            storedMain: PCMainChoice(change: 1, computer: main), allowsPCControl: true)
+        _ = driver.tlsReady(fingerprint: fingerprint, now: 0)
+        _ = driver.receive(PCFrame.encode(.welcome(version: 1, availability: 1)), now: 1)
+        _ = driver.receive(PCFrame.encode(.main(change: 1, computer: main)), now: 1)
+        _ = driver.receive(PCFrame.encode(.mainOK(change: 1)), now: 1)
+        if main == .mac {
+            _ = driver.sessionInput(.macPointerPushedEdge(height: 100), now: 1.1)
+            _ = driver.receive(PCFrame.encode(.entered(width: 1920)), now: 1.2)
+            #expect(driver.session.state == .remote(entered: true))
+        } else {
+            _ = driver.receive(PCFrame.encode(.enter(edge: .right, height: 100)), now: 1.2)
+            #expect(driver.session.state == .active)
+        }
+        let outputs = driver.receive([0x84, 0x10, 0x01], now: 1.3)
+        #expect(outputs == [
+            .session(.releaseHeldInput), .session(.releaseMac(height: nil)), .error(.badFrame), .close,
+        ])
+    }
 }

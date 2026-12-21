@@ -93,7 +93,7 @@ public struct PCLinkDriver: Sendable {
         do {
             messages = try decoder.feed(bytes)
         } catch {
-            return fail(.badFrame)
+            return end(with: .badFrame)
         }
         var outputs: [Output] = []
         for message in messages {
@@ -156,7 +156,7 @@ public struct PCLinkDriver: Sendable {
             if isClosed { return outputs }
         }
         if case .authenticate = mode, !welcomed, now - handshakeStarted >= Self.welcomeLimit {
-            return outputs + fail(.authFailed)
+            return outputs + end(with: .authFailed)
         }
         if welcomed {
             outputs += applyMain(main.tick(now: now))
@@ -172,10 +172,10 @@ public struct PCLinkDriver: Sendable {
     public mutating func peerClosed() -> [Output] {
         guard !isClosed else { return [] }
         if case .pairing = mode, pairing?.state != .paired {
-            return fail(.pairingFailed)
+            return end(with: .pairingFailed)
         }
         if !welcomed {
-            return fail(.authFailed)
+            return end(with: .authFailed)
         }
         return loseLink()
     }
@@ -193,18 +193,18 @@ public struct PCLinkDriver: Sendable {
     private mutating func handlePairing(_ message: PCMessage, now: TimeInterval) -> [Output] {
         switch message {
         case .pairCommit, .pairReveal, .pairConfirmFromPC, .paired:
-            guard var pairing else { return fail(.pairingFailed) }
+            guard var pairing else { return end(with: .pairingFailed) }
             let outputs = applyPairing(pairing.receive(message, now: now))
             self.pairing = pairing
             return outputs
         default:
-            return fail(.unexpectedMessage)
+            return end(with: .unexpectedMessage)
         }
     }
 
     private mutating func handleHandshake(_ message: PCMessage, now: TimeInterval) -> [Output] {
         guard case .welcome(let version, let availability) = message, version == 1 else {
-            return fail(.unexpectedMessage)
+            return end(with: .unexpectedMessage)
         }
         welcomed = true
         var outputs: [Output] = [.connected]
@@ -306,20 +306,16 @@ public struct PCLinkDriver: Sendable {
         }
     }
 
-    private mutating func fail(_ problem: Problem) -> [Output] {
-        isClosed = true
-        isSettled = false
-        return [.error(problem), .close]
-    }
-
     private mutating func loseLink() -> [Output] {
         guard !isClosed else { return [] }
+        return end(with: .linkLost)
+    }
+
+    /// The only way a connection ends: whatever the reason, the cursor comes home and nothing stays pressed.
+    private mutating func end(with problem: Problem) -> [Output] {
         isClosed = true
         isSettled = false
         _ = main.linkLost()
-        var outputs = applySession(session.handle(.linkLost, now: 0))
-        outputs.append(.error(.linkLost))
-        outputs.append(.close)
-        return outputs
+        return applySession(session.handle(.linkLost, now: 0)) + [.error(problem), .close]
     }
 }

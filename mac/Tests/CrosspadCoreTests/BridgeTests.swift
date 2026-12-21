@@ -18,7 +18,7 @@ struct BridgeTests {
 
     private func pausedBridge() -> Bridge {
         var bridge = readyBridge()
-        _ = bridge.handle(.tabletAvailability(false))
+        _ = bridge.handle(.tabletAvailability(.switchedOff))
         return bridge
     }
 
@@ -181,7 +181,7 @@ struct BridgeTests {
         #expect(bridge.handle(.linkLost).isEmpty)
         #expect(bridge.handle(.macPointerPushedEdge(y: 0.5)).isEmpty)
         #expect(bridge.handle(.tabletEdge(.enter(y: 0.5))).isEmpty)
-        #expect(bridge.handle(.tabletAvailability(false)).isEmpty)
+        #expect(bridge.handle(.tabletAvailability(.switchedOff)).isEmpty)
         #expect(bridge.handle(.armTimeout).isEmpty)
         #expect(bridge.handle(.emergencyRelease).isEmpty)
         #expect(bridge.state == .off)
@@ -190,7 +190,7 @@ struct BridgeTests {
     @Test("The tablet switching off while the Mac has the cursor pauses sharing")
     func localToPaused() {
         var bridge = readyBridge()
-        #expect(bridge.handle(.tabletAvailability(false)).isEmpty)
+        #expect(bridge.handle(.tabletAvailability(.switchedOff)).isEmpty)
         #expect(bridge.state == .paused)
     }
 
@@ -198,21 +198,21 @@ struct BridgeTests {
     func remoteUnarmedToPaused() {
         var bridge = readyBridge()
         _ = bridge.handle(.macPointerPushedEdge(y: 0.25))
-        #expect(bridge.handle(.tabletAvailability(false)) == [.releaseMacInPlace])
+        #expect(bridge.handle(.tabletAvailability(.switchedOff)) == [.releaseMacInPlace])
         #expect(bridge.state == .paused)
     }
 
     @Test("The tablet switching off while it has the cursor gives the Mac its cursor back and pauses")
     func remoteArmedToPaused() {
         var bridge = remoteArmedBridge()
-        #expect(bridge.handle(.tabletAvailability(false)) == [.releaseMacInPlace])
+        #expect(bridge.handle(.tabletAvailability(.switchedOff)) == [.releaseMacInPlace])
         #expect(bridge.state == .paused)
     }
 
     @Test("The tablet switching back on leaves pause and the Mac has the cursor")
     func pausedToLocal() {
         var bridge = pausedBridge()
-        #expect(bridge.handle(.tabletAvailability(true)).isEmpty)
+        #expect(bridge.handle(.tabletAvailability(.accepting)).isEmpty)
         #expect(bridge.state == .local)
     }
 
@@ -230,19 +230,19 @@ struct BridgeTests {
         #expect(bridge.state == .paused)
     }
 
-    @Test("Availability false before links up makes the link come up paused")
+    @Test("Availability switched off before links up makes the link come up paused")
     func linksUpPausedWhenRememberedUnavailable() {
         var bridge = Bridge()
-        #expect(bridge.handle(.tabletAvailability(false)).isEmpty)
+        #expect(bridge.handle(.tabletAvailability(.switchedOff)).isEmpty)
         #expect(bridge.state == .offline)
         #expect(bridge.handle(.linksUp).isEmpty)
         #expect(bridge.state == .paused)
     }
 
-    @Test("Availability true before links up still comes up local")
+    @Test("Availability accepting before links up still comes up local")
     func linksUpLocalWhenRememberedAvailable() {
         var bridge = Bridge()
-        #expect(bridge.handle(.tabletAvailability(true)).isEmpty)
+        #expect(bridge.handle(.tabletAvailability(.accepting)).isEmpty)
         #expect(bridge.handle(.linksUp).isEmpty)
         #expect(bridge.state == .local)
     }
@@ -250,7 +250,7 @@ struct BridgeTests {
     @Test("Losing a link forgets a previous unavailable report")
     func linkLostResetsAvailabilityMemory() {
         var bridge = Bridge()
-        _ = bridge.handle(.tabletAvailability(false))
+        _ = bridge.handle(.tabletAvailability(.switchedOff))
         _ = bridge.handle(.linkLost)
         #expect(bridge.handle(.linksUp).isEmpty)
         #expect(bridge.state == .local)
@@ -259,17 +259,42 @@ struct BridgeTests {
     @Test("Turning sharing off forgets a previous unavailable report")
     func turnedOffResetsAvailabilityMemory() {
         var bridge = Bridge()
-        _ = bridge.handle(.tabletAvailability(false))
+        _ = bridge.handle(.tabletAvailability(.switchedOff))
         _ = bridge.handle(.turnedOff)
         _ = bridge.handle(.turnedOn)
         #expect(bridge.handle(.linksUp).isEmpty)
         #expect(bridge.state == .local)
     }
 
-    @Test("Availability true while already local changes nothing")
+    @Test("Availability accepting while already local changes nothing")
     func availabilityTrueWhileLocalIgnored() {
         var bridge = readyBridge()
-        #expect(bridge.handle(.tabletAvailability(true)).isEmpty)
+        #expect(bridge.handle(.tabletAvailability(.accepting)).isEmpty)
+        #expect(bridge.state == .local)
+    }
+
+    @Test("A missing accessibility service pauses like the tablet switch, and keeps the reason")
+    func serviceMissingPauses() {
+        var bridge = remoteArmedBridge()
+        #expect(bridge.handle(.tabletAvailability(.serviceMissing)) == [.releaseMacInPlace])
+        #expect(bridge.state == .paused)
+        #expect(bridge.tabletAvailability == .serviceMissing)
+        #expect(bridge.handle(.tabletAvailability(.accepting)).isEmpty)
+        #expect(bridge.state == .local)
+    }
+
+    @Test("Pushing toward the silent return edge gives the cursor back at the crossing height")
+    func returnEscapeReleasesAtCrossing() {
+        var bridge = remoteArmedBridge()
+        #expect(bridge.handle(.returnEscape) == [.releaseMac(y: 0.4)])
+        #expect(bridge.state == .local)
+    }
+
+    @Test("The emergency shortcut gives the cursor back even when the strip never spoke")
+    func emergencyReleaseWhenStripSilent() {
+        var bridge = readyBridge()
+        _ = bridge.handle(.macPointerPushedEdge(y: 0.25))
+        #expect(bridge.handle(.emergencyRelease) == [.releaseMacInPlace])
         #expect(bridge.state == .local)
     }
 }

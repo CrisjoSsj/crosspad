@@ -40,19 +40,22 @@ final class TabletLinks: @unchecked Sendable {
         AdbDevices.isWireless(serial)
     }
 
-    /// Blocking: picks the cable if plugged, else Wi-Fi, reconnecting to the last Wi-Fi address
-    /// when adb has forgotten it (after a restart of adb or of the Mac).
-    static func chooseSerial(adb: Adb, lastWirelessAddress: String?) throws -> String {
-        if let serial = AdbDevices.pick(from: try adb.run(["devices"])) {
-            return serial
+    static func devices(adb: Adb) throws -> [AdbDevice] {
+        AdbDevices.list(from: try adb.run(["devices"]))
+    }
+
+    /// Reconnects only the tablet already used: mDNS TLS first, because wireless debugging
+    /// changes its port, then the last host:port if it is not the unencrypted tcpip port.
+    static func reconnectKnownWireless(adb: Adb, serial: String?, address: String?) {
+        let listing = (try? adb.run(["mdns", "services"])) ?? ""
+        if let target = AdbMdns.reconnectAddress(
+            services: AdbMdns.services(from: listing), rememberedSerial: serial, rememberedAddress: address) {
+            _ = try? adb.run(["connect", target])
+            return
         }
-        if let address = lastWirelessAddress {
+        if let address, !address.hasSuffix(":\(AdbMdns.legacyTcpipPort)") {
             _ = try? adb.run(["connect", address])
-            if let serial = AdbDevices.pick(from: try adb.run(["devices"])) {
-                return serial
-            }
         }
-        throw TabletLinksError.noTablet
     }
 
     func stop() {

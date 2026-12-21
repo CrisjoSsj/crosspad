@@ -8,7 +8,7 @@ public enum TabletEdgeEvent: Equatable, Sendable {
 /// What the helper sends: a hover on the return strip, or whether the tablet still accepts the cursor.
 public enum HelperEvent: Equatable, Sendable {
     case edge(TabletEdgeEvent)
-    case availability(Bool)
+    case availability(TabletAvailability)
 }
 
 /// Streaming decoder for the helper's wire format: "PNT1", then 3-byte frames (type, u16 big-endian).
@@ -52,8 +52,9 @@ public struct EdgeEventDecoder: Sendable {
             case 3: events.append(.edge(.exit(y: fraction(value))))
             case 4:
                 switch value {
-                case 0: events.append(.availability(false))
-                case 1: events.append(.availability(true))
+                case 0: events.append(.availability(.switchedOff))
+                case 1: events.append(.availability(.accepting))
+                case 2: events.append(.availability(.serviceMissing))
                 default: throw DecodeError.badAvailability(value)
                 }
             default:

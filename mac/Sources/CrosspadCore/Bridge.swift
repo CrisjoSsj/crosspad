@@ -3,12 +3,13 @@
 /// End states: `.local` (Mac has the cursor), `.offline` (a link is down; Mac has the cursor),
 /// `.paused` (linked, but the tablet switched sharing off) and `.off` (the person switched
 /// sharing off on the Mac). `.remote` always has a way out: the strip on the tablet, the arm
-/// timeout, the emergency shortcut, a lost link, turning sharing off, or the tablet pausing.
+/// timeout, the emergency shortcut, a lost link, turning sharing off, the tablet pausing, or a
+/// long push toward the return edge when the strip is silent.
 public enum BridgeState: Equatable, Sendable {
     case off
     case offline
     case local
-    /// Linked, but the person switched Crosspad off in the tablet's quick settings.
+    /// Linked, but the tablet is not accepting the cursor.
     case paused
     /// `armed` becomes true once the parked tablet pointer has left the edge strip,
     /// so the pointer passing through the strip while parking does not bounce it back.
@@ -20,11 +21,13 @@ public enum BridgeInput: Equatable, Sendable {
     case linkLost
     case macPointerPushedEdge(y: Double)
     case tabletEdge(TabletEdgeEvent)
-    case tabletAvailability(Bool)
+    case tabletAvailability(TabletAvailability)
     case turnedOff
     case turnedOn
     case armTimeout
     case emergencyRelease
+    /// The person pushed toward the return edge past the parking distance and the strip said nothing.
+    case returnEscape
 }
 
 public enum BridgeAction: Equatable, Sendable {
@@ -46,7 +49,9 @@ public struct Bridge: Sendable {
     public private(set) var state: BridgeState
     /// Last availability the tablet reported. The greeting arrives before `linksUp`, so this
     /// is remembered while offline and applied when the link comes up.
-    private var tabletAvailable = true
+    public private(set) var tabletAvailability: TabletAvailability = .accepting
+    /// Height of the last crossing, so a silent-strip escape can return to the same place.
+    private var crossingY = 0.5
 
     public init(enabled: Bool = true) {
         state = enabled ? .offline : .off
@@ -62,21 +67,22 @@ public struct Bridge: Sendable {
             return [.startLink]
         }
         switch (state, input) {
-        case (.offline, .tabletAvailability(let available)):
-            tabletAvailable = available
+        case (.offline, .tabletAvailability(let availability)):
+            tabletAvailability = availability
             return []
         case (.offline, .linksUp):
-            state = tabletAvailable ? .local : .paused
+            state = tabletAvailability.acceptsCursor ? .local : .paused
             return []
         case (.remote, .linkLost):
-            tabletAvailable = true
+            tabletAvailability = .accepting
             state = .offline
             return [.releaseMacInPlace]
         case (_, .linkLost):
-            tabletAvailable = true
+            tabletAvailability = .accepting
             state = .offline
             return []
         case (.local, .macPointerPushedEdge(let y)):
+            crossingY = y
             state = .remote(armed: false)
             return [.captureMac, .parkTabletPointer(y: y)]
         case (.remote(armed: false), .tabletEdge(.exit)):
@@ -91,14 +97,26 @@ public struct Bridge: Sendable {
         case (.remote, .emergencyRelease):
             state = .local
             return [.releaseMacInPlace]
-        case (.local, .tabletAvailability(false)):
+        case (.remote, .returnEscape):
+            state = .local
+            return [.releaseMac(y: crossingY)]
+        case (.local, .tabletAvailability(let availability)) where !availability.acceptsCursor:
+            tabletAvailability = availability
             state = .paused
             return []
-        case (.remote, .tabletAvailability(false)):
+        case (.remote, .tabletAvailability(let availability)) where !availability.acceptsCursor:
+            tabletAvailability = availability
             state = .paused
             return [.releaseMacInPlace]
-        case (.paused, .tabletAvailability(true)):
+        case (.paused, .tabletAvailability(.accepting)):
+            tabletAvailability = .accepting
             state = .local
+            return []
+        case (.paused, .tabletAvailability(let availability)):
+            tabletAvailability = availability
+            return []
+        case (.local, .tabletAvailability(.accepting)):
+            tabletAvailability = .accepting
             return []
         default:
             return []
@@ -113,7 +131,7 @@ public struct Bridge: Sendable {
             actions.append(.releaseMacInPlace)
         }
         actions.append(.stopLink)
-        tabletAvailable = true
+        tabletAvailability = .accepting
         state = .off
         return actions
     }

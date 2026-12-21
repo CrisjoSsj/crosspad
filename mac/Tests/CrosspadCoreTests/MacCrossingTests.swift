@@ -47,21 +47,28 @@ struct TabletArrangementStatusTests {
     @Test("Each combination of sharing, pause, link and transport has its own text")
     func statusTexts() {
         #expect(TabletArrangementStatus.text(
-            sharingOn: false, tabletPaused: false, connected: true, wireless: false) == "Crosspad está desactivado")
+            sharingOn: false, pause: nil, connected: true, wireless: false) == "Crosspad está desactivado")
         #expect(TabletArrangementStatus.text(
-            sharingOn: true, tabletPaused: true, connected: true, wireless: false) == "Desactivada en la tablet")
+            sharingOn: true, pause: .switchedOff, connected: true, wireless: false) == "Desactivada en la tablet")
         #expect(TabletArrangementStatus.text(
-            sharingOn: true, tabletPaused: false, connected: false, wireless: false) == "Sin conexión")
+            sharingOn: true, pause: .serviceMissing, connected: true, wireless: false)
+            == "Falta activar Accesibilidad en la tablet")
         #expect(TabletArrangementStatus.text(
-            sharingOn: true, tabletPaused: false, connected: true, wireless: false) == "Conectada por cable")
+            sharingOn: true, pause: nil, connected: false, wireless: false) == "Sin conexión")
         #expect(TabletArrangementStatus.text(
-            sharingOn: true, tabletPaused: false, connected: true, wireless: true) == "Conectada por Wi‑Fi")
+            sharingOn: true, pause: nil, connected: true, wireless: false) == "Conectada por cable")
+        #expect(TabletArrangementStatus.text(
+            sharingOn: true, pause: nil, connected: true, wireless: true) == "Conectada por Wi‑Fi")
+        #expect(TabletArrangementStatus.text(
+            sharingOn: true, pause: nil, connected: false, wireless: true,
+            missing: TabletLinkChooser.missingStatus(for: .wifiOnly))
+            == "Activa la Depuración inalámbrica en la tablet, en la misma red Wi‑Fi")
     }
 
     @Test("Sharing off wins over a paused or missing tablet")
     func sharingOffWins() {
         #expect(TabletArrangementStatus.text(
-            sharingOn: false, tabletPaused: true, connected: false, wireless: true) == "Crosspad está desactivado")
+            sharingOn: false, pause: .serviceMissing, connected: false, wireless: true) == "Crosspad está desactivado")
     }
 
     @Test("A missing or blank name falls back to Tablet")

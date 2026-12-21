@@ -2,7 +2,7 @@ import Foundation
 import IOKit
 import os
 // IOUSBHost types are not annotated for Sendable. Each pipe is handed to one thread (the reader
-// owns the IN pipe, the serial queue the device and OUT pipe), so the import is marked as such.
+// owns the IN pipe, the HID queue the device, the bulk queue the OUT pipe), so the import is marked as such.
 @preconcurrency import IOUSBHost
 import CrosspadCore
 
@@ -42,19 +42,38 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
     /// reopen the app. At most every 30 s, so an app that never answers is not reset in a loop.
     private static let resetThrottle = OSAllocatedUnfairLock(initialState: ResetThrottle(interval: 30))
 
+    /// True when an Android tablet is on USB, without opening it or switching accessory mode.
+    static func cableTabletPresent() -> Bool {
+        findDevice { AndroidUSB.isAccessoryMode(vendor: $0, product: $1) } != 0
+            || findDevice { vendor, _ in AndroidUSB.isCandidate(vendor: vendor) } != 0
+    }
+
     let summary = "cable USB"
     let supportsTouchpad = true
     /// USB product name from the tablet, read before accessory mode when possible.
     private(set) var productName: String?
     var deviceName: String? { productName }
 
-    /// Every control transfer runs here, in order, so the event tap never waits on USB.
-    private let queue = DispatchQueue(label: "app.crosspad.usb")
+    /// HID control transfers run here, in order, so the event tap never waits on USB.
+    private let hidQueue = DispatchQueue(label: "app.crosspad.usb")
+    /// Bulk OUT is a different queue: a stuck hello must not delay mouse reports for a second.
+    private let bulkQueue = DispatchQueue(label: "app.crosspad.usb.bulk")
+    private let heartbeatQueue = DispatchQueue(label: "app.crosspad.usb.heartbeat")
+    private let heartbeatQueueKey = DispatchSpecificKey<UInt8>()
     private var device: IOUSBHostDevice?
     private var interface: IOUSBHostInterface?
     private var inPipe: IOUSBHostPipe?
     private var outPipe: IOUSBHostPipe?
     private var lostReported = false
+    private var heartbeat: LinkHeartbeat?
+    private var heartbeatTimer: DispatchSourceTimer?
+    private var lostHandler: (@Sendable (String) -> Void)?
+    /// Starts idle: the Mac has the cursor until a crossing.
+    private var tabletHasCursor = false
+
+    init() {
+        heartbeatQueue.setSpecific(key: heartbeatQueueKey, value: 1)
+    }
 
     /// Blocking: finds the tablet, switches it to accessory mode, registers the HID devices and
     /// waits for the helper's greeting. Call off the main thread.
@@ -98,6 +117,8 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
         }
         // Deliver the greeting before the reader starts, so later availability cannot be overtaken.
         firstEvents.forEach(onEvent)
+        lostHandler = onLost
+        startHeartbeat()
         let handshakeDecoder = decoder
         let reader = Thread { [weak self] in
             var decoder = handshakeDecoder
@@ -107,6 +128,9 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
                 do {
                     // A timeout of 0 waits until the helper writes; unplugging or stop() ends it with an error.
                     try inPipe.__sendIORequest(with: buffer, bytesTransferred: &read, completionTimeout: 0)
+                    if read > 0 {
+                        self?.noteLife()
+                    }
                     for event in try decoder.feed(Array(Data(bytes: buffer.bytes, count: read))) {
                         onEvent(event)
                     }
@@ -138,7 +162,7 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
 
     func sendMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons) {
         let reports = HIDMouse.reports(dx: dx, dy: dy, wheel: wheel, pan: pan, buttons: buttons)
-        queue.async { [weak self] in
+        hidQueue.async { [weak self] in
             guard let device = self?.device else { return }
             for report in reports {
                 _ = try? Self.control(device, .sendHIDEvent(id: Self.mouseID, report: report))
@@ -153,39 +177,60 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
     }
 
     func sendKeyboard(_ report: [UInt8]) {
-        queue.async { [weak self] in
+        hidQueue.async { [weak self] in
             guard let device = self?.device else { return }
             _ = try? Self.control(device, .sendHIDEvent(id: Self.keyboardID, report: report))
         }
     }
 
     func sendTouchpad(_ report: [UInt8]) {
-        queue.async { [weak self] in
+        hidQueue.async { [weak self] in
             guard let device = self?.device else { return }
             _ = try? Self.control(device, .sendHIDEvent(id: Self.touchpadID, report: report))
         }
     }
 
     func send(_ command: HelperCommand) {
-        queue.async { [weak self] in
+        bulkQueue.async { [weak self] in
             guard let outPipe = self?.outPipe else { return }
             try? outPipe.__sendIORequest(with: NSMutableData(bytes: [command.byte], length: 1),
                                          bytesTransferred: nil, completionTimeout: 1)
         }
     }
 
+    func noteSystemWake() {
+        heartbeatQueue.async { [weak self] in
+            self?.heartbeat?.woke(at: Self.now())
+        }
+    }
+
+    func setTabletHasCursor(_ tabletHasCursor: Bool) {
+        heartbeatQueue.async { [weak self] in
+            guard let self else { return }
+            self.tabletHasCursor = tabletHasCursor
+            self.scheduleHeartbeatTimer()
+        }
+    }
+
     func stop() {
-        queue.sync {
-            // Releases queued by endRemote run first on this serial queue. Goodbye then tells the
-            // tablet the Mac left; the accessory stays open, so without it the tile would stay Connected.
-            if let outPipe {
-                try? outPipe.__sendIORequest(with: NSMutableData(bytes: [HelperCommand.goodbye.byte], length: 1),
-                                             bytesTransferred: nil, completionTimeout: Self.goodbyeTimeout)
-            }
+        syncHeartbeat {
+            cancelHeartbeatTimer()
+            heartbeat = nil
+            lostHandler = nil
+        }
+        hidQueue.sync {
+            // Releases queued by endRemote run first on this serial queue.
             if let device {
                 _ = try? Self.control(device, .unregisterHID(id: Self.mouseID))
                 _ = try? Self.control(device, .unregisterHID(id: Self.keyboardID))
                 _ = try? Self.control(device, .unregisterHID(id: Self.touchpadID))
+            }
+        }
+        bulkQueue.sync {
+            // Goodbye tells the tablet the Mac left; the accessory stays open, so without it the tile would stay Connected.
+            if let outPipe {
+                try? outPipe.__sendIORequest(with: NSMutableData(bytes: [HelperCommand.goodbye.byte], length: 1),
+                                             bytesTransferred: nil, completionTimeout: Self.goodbyeTimeout)
             }
             interface?.destroy()
             device?.destroy()
@@ -196,8 +241,77 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
         }
     }
 
+    private func startHeartbeat() {
+        syncHeartbeat {
+            heartbeat = LinkHeartbeat(now: Self.now())
+            tabletHasCursor = false
+            scheduleHeartbeatTimer()
+        }
+    }
+
+    /// Timer create, reschedule and cancel stay on heartbeatQueue so unplug cannot race stop().
+    private func scheduleHeartbeatTimer() {
+        cancelHeartbeatTimer()
+        guard heartbeat != nil else { return }
+        let interval = LinkHeartbeat.tickInterval(tabletHasCursor: tabletHasCursor)
+        let leeway = DispatchTimeInterval.milliseconds(
+            Int((LinkHeartbeat.tickLeeway(tabletHasCursor: tabletHasCursor) * 1000).rounded()))
+        let timer = DispatchSource.makeTimerSource(queue: heartbeatQueue)
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: leeway)
+        timer.setEventHandler { [weak self] in
+            self?.tickHeartbeat()
+        }
+        heartbeatTimer = timer
+        timer.resume()
+    }
+
+    private func cancelHeartbeatTimer() {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
+    }
+
+    /// reportLost can run on heartbeatQueue; a nested sync would deadlock.
+    private func syncHeartbeat(_ work: () -> Void) {
+        if DispatchQueue.getSpecific(key: heartbeatQueueKey) != nil {
+            work()
+        } else {
+            heartbeatQueue.sync(execute: work)
+        }
+    }
+
+    private func tickHeartbeat() {
+        guard var beat = heartbeat else { return }
+        let action = beat.tick(now: Self.now())
+        heartbeat = beat
+        switch action {
+        case .wait:
+            break
+        case .sendHello:
+            send(.hello)
+        case .lost:
+            if let lostHandler {
+                reportLost("USB helper silent for 3 seconds", lostHandler)
+            }
+        }
+    }
+
+    private func noteLife() {
+        // Sync so a tick cannot declare the link lost after bytes already arrived.
+        heartbeatQueue.sync {
+            heartbeat?.heard(at: Self.now())
+        }
+    }
+
+    private static func now() -> TimeInterval {
+        // Awake time: a sleeping Mac does not advance this clock, so sleep is not helper silence.
+        ProcessInfo.processInfo.systemUptime
+    }
+
     private func reportLost(_ reason: String, _ onLost: @Sendable (String) -> Void) {
-        let first = queue.sync { () -> Bool in
+        syncHeartbeat {
+            cancelHeartbeatTimer()
+        }
+        let first = hidQueue.sync { () -> Bool in
             defer { lostReported = true }
             return !lostReported
         }

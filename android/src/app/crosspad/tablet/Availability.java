@@ -4,8 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * Whether the tablet accepts the Mac's cursor. The Quick Settings tile is the only writer;
- * the links read this on every greeting so a reconnect cannot advertise a stale switch.
+ * Whether the tablet accepts the Mac's cursor. The Quick Settings tile and the home
+ * switch write the same flag; the value sent on the wire also depends on the service.
  */
 final class Availability {
     private static final String PREFS = "crosspad";
@@ -18,20 +18,34 @@ final class Availability {
         return prefs(context).getBoolean(KEY_ON, true);
     }
 
+    static int currentValue(Context context) {
+        return AvailabilityValue.of(isOn(context), EdgeService.isRunning());
+    }
+
     static byte[] greeting(Context context) {
-        return EdgeEvents.greeting(isOn(context));
+        return EdgeEvents.greeting(currentValue(context));
     }
 
     static void setOn(Context context, boolean on) {
         Context app = context.getApplicationContext();
         if (isOn(app) == on) {
+            publish(app);
+            EdgeService.applySwitch();
+            KeepAliveService.sync(app);
             return;
         }
         prefs(app).edit().putBoolean(KEY_ON, on).apply();
-        byte[] frame = EdgeEvents.encodeAvailability(on);
+        publish(app);
+        EdgeService.applySwitch();
+        KeepAliveService.sync(app);
+        CrosspadTileService.refresh(app);
+    }
+
+    /** Tells the Mac the combined switch-and-service value on both links. */
+    static void publish(Context context) {
+        byte[] frame = EdgeEvents.encodeAvailability(currentValue(context));
         AccessoryLink.send(frame);
         EdgeService.sendOnAdbLink(frame);
-        CrosspadTileService.refresh(app);
     }
 
     private static SharedPreferences prefs(Context context) {

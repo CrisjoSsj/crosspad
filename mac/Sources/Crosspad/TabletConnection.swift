@@ -25,6 +25,10 @@ protocol TabletConnection: AnyObject, Sendable {
     func keepAwakeUntilReleased()
     func allowSleep(afterSeconds seconds: Double)
     func setSmoothness(_ smoothness: WifiSmoothness)
+    /// Sleep must not look like a silent helper; USB heartbeats reset their clock here.
+    func noteSystemWake()
+    /// USB ticks faster only while the tablet has the cursor, so idle cost stays low.
+    func setTabletHasCursor(_ tabletHasCursor: Bool)
     func stop()
 }
 
@@ -41,6 +45,8 @@ extension TabletConnection {
     func keepAwakeUntilReleased() {}
     func allowSleep(afterSeconds seconds: Double) {}
     func setSmoothness(_ smoothness: WifiSmoothness) {}
+    func noteSystemWake() {}
+    func setTabletHasCursor(_ tabletHasCursor: Bool) {}
 }
 
 extension TabletLinks: TabletConnection {

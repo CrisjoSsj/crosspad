@@ -10,6 +10,7 @@ public final class EdgeEventsTest {
         magicIsPnt1();
         encodesEnterMoveAndExitAsHeightFractions();
         encodesAvailabilityOnAndOff();
+        encodesAvailabilityWhenTheServiceIsDown();
         greetingIsMagicThenAvailabilityInOneArray();
         namesTheReturnStripCommands();
         namesTheGoodbyeCommand();
@@ -43,11 +44,20 @@ public final class EdgeEventsTest {
                 new byte[] {4, 0, 0});
     }
 
+    private static void encodesAvailabilityWhenTheServiceIsDown() {
+        checkBytes("on without the return strip", EdgeEvents.encodeAvailability(2),
+                new byte[] {4, 0, 2});
+        checkBytes("greeting without the service", EdgeEvents.greeting(2),
+                new byte[] {'P', 'N', 'T', '1', 4, 0, 2});
+    }
+
     private static void greetingIsMagicThenAvailabilityInOneArray() {
         checkBytes("greeting on", EdgeEvents.greeting(true),
                 new byte[] {'P', 'N', 'T', '1', 4, 0, 1});
         checkBytes("greeting off", EdgeEvents.greeting(false),
                 new byte[] {'P', 'N', 'T', '1', 4, 0, 0});
+        checkBytes("greeting value 1", EdgeEvents.greeting(1),
+                new byte[] {'P', 'N', 'T', '1', 4, 0, 1});
     }
 
     private static void namesTheReturnStripCommands() {

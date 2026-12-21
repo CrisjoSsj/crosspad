@@ -28,12 +28,44 @@ final class AccessoryLink {
     private static ParcelFileDescriptor descriptor;
     private static FileOutputStream output;
     /**
-     * The accessory can stay open after the Mac app stops reading. Presence follows hello,
-     * goodbye and a new open, not the file descriptor.
+     * The accessory can stay open while the Mac app is closed. Presence follows hello and
+     * goodbye, not the file descriptor; the Mac always says hello when it connects.
      */
     private static boolean macPresent;
+    /** Tile listen and service start can both try to reopen the same attached accessory. */
+    private static boolean opening;
 
     private AccessoryLink() {
+    }
+
+    /**
+     * After HyperOS kills the helper the accessory can still be attached. Reopening it with
+     * the permission the user already granted brings the USB link back without the cable.
+     */
+    static void reopenAttached(Context context) {
+        synchronized (LOCK) {
+            if (output != null || opening) {
+                return;
+            }
+            opening = true;
+        }
+        try {
+            UsbManager usb = context.getSystemService(UsbManager.class);
+            UsbAccessory[] attached = usb.getAccessoryList();
+            if (attached == null) {
+                return;
+            }
+            for (UsbAccessory accessory : attached) {
+                if (isCrosspad(accessory) && usb.hasPermission(accessory)) {
+                    open(context, accessory);
+                    return;
+                }
+            }
+        } finally {
+            synchronized (LOCK) {
+                opening = false;
+            }
+        }
     }
 
     static void open(Context context, UsbAccessory accessory) {
@@ -49,13 +81,13 @@ final class AccessoryLink {
             previous = descriptor;
             descriptor = opened;
             output = new FileOutputStream(opened.getFileDescriptor());
-            macPresent = true;
+            macPresent = false;
         }
         if (previous != null) {
             closeQuietly(previous);
         }
-        Log.i(TAG, "Mac connected over USB");
-        send(Availability.greeting(app));
+        Log.i(TAG, "USB accessory open; waiting for the Mac's hello");
+        KeepAliveService.sync(app);
         CrosspadTileService.refresh(app);
         Thread reader = new Thread(() -> readCommands(app, opened), "crosspad-accessory");
         reader.setDaemon(true);
@@ -151,6 +183,11 @@ final class AccessoryLink {
                 CrosspadTileService.refresh(refreshContext);
             }
         }
+    }
+
+    private static boolean isCrosspad(UsbAccessory accessory) {
+        return "Crosspad".equals(accessory.getManufacturer())
+                && "Crosspad".equals(accessory.getModel());
     }
 
     private static void closeQuietly(ParcelFileDescriptor toClose) {

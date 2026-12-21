@@ -21,7 +21,7 @@
 | 🫳 **Smooth scrolling**           | Two-finger scrolling on the trackpad drives a virtual touchpad, so Android scrolls smoothly with its own inertia (a mouse wheel would scroll in steps).              |
 | 👆 **Trackpad gestures**          | Three fingers left/right switch apps, three fingers up shows all apps, resting the pointer on the bottom edge shows the dock.                                        |
 | 🔌 **No developer options**       | Uses the Android Open Accessory (AOA v2) protocol over USB: the Mac appears to the tablet as a real USB mouse, keyboard and touchpad.                                |
-| 🛟 **Always gives your Mac back** | If the cable is unplugged or the tablet app stops answering, the cursor returns to the Mac. <kbd>Control</kbd>+<kbd>Option</kbd>+<kbd>Esc</kbd> also brings it back. |
+| 🛟 **Always gives your Mac back** | If the cable is unplugged or the tablet app stops answering, the cursor returns to the Mac within about 3 seconds. Pushing the mouse firmly towards the Mac also works. <kbd>Control</kbd>+<kbd>Option</kbd>+<kbd>Esc</kbd> also brings it back. |
 
 ## How Crosspad compares
 
@@ -86,6 +86,8 @@ Copy `crosspad-tablet.apk` to the tablet and install it, or use `adb install`.
 4. In the menu bar, open _Ordenar equipos…_ and drag the tablet to the side where you have it. It starts on the right.
 5. Push the pointer past that edge. 🎉
 
+Open the Crosspad app on the tablet to see the connection and what is still missing (autostart, battery, notifications). On Xiaomi tablets, also **lock Crosspad in recent apps** (long press its card, then the lock): otherwise "clean all" closes it.
+
 To switch Crosspad from the tablet, edit its quick settings and add the _Crosspad_ tile. To switch it from the Mac's Control Center, choose _Edit Controls_ and add _Crosspad_; if it is not listed, right-click the desktop, open _Edit Widgets_ once and try again.
 
 From then on: plug the cable in and it works.
@@ -103,7 +105,7 @@ From then on: plug the cable in and it works.
 | fn N / fn C          | Notifications / control center           |
 | ⌃⌥Esc                | Give the cursor back to the Mac          |
 
-The menu bar icon also sets the pointer speed, Wi-Fi smoothness and the Command-key mode.
+The menu bar icon also chooses the connection (automatic, cable only or Wi‑Fi only), the pointer speed, Wi-Fi smoothness and the Command-key mode.
 
 ## Limitations (honest list)
 
@@ -112,7 +114,7 @@ The menu bar icon also sets the pointer speed, Wi-Fi smoothness and the Command-
 - **The tablet sits to the left or right** of the Mac; above and below are not supported yet.
 - **Update both apps together**: this version of the Mac app does not work with an older tablet helper.
 - With **USB debugging on and an `adb` server running**, `adb` takes the USB connection and Crosspad falls back to its adb mode.
-- `Crosspad.app` is ad-hoc signed: on first open, right-click → _Open_, and macOS asks again for Accessibility after each rebuild. If you build it often, run `mac/signing-identity.sh create` once: it makes a local certificate (no Apple account), so the permission is kept.
+- `Crosspad.app` is ad-hoc signed: on first open, right-click → _Open_, and macOS asks again for Accessibility after each rebuild. If you build it often, run `mac/signing-identity.sh create` once: it makes a local certificate (no Apple account), so the permission is kept. macOS asks before each use of it; choose _Allow_.
 
 ## Tested on
 
@@ -171,6 +173,8 @@ Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Co
 3. Conecta el cable. Cuando la tablet pregunte _"¿Deseas abrir Crosspad…?"_, marca _Abrir siempre_ y acepta.
 4. En la barra de menús, abre _Ordenar equipos…_ y arrastra la tablet al lado donde la tienes. Al inicio está a la derecha.
 5. Lleva el cursor más allá de ese borde. 🎉
+
+Abre la app Crosspad en la tablet para ver la conexión y lo que falta activar. En tablets Xiaomi, **fija Crosspad en las apps recientes** (mantén presionada su tarjeta y toca el candado); si no, "limpiar todo" la cierra.
 
 Para apagarlo desde la tablet, edita sus ajustes rápidos y agrega el botón _Crosspad_. En la Mac, abre el Centro de control, elige _Editar controles_ y agrega _Crosspad_; si no aparece, haz clic derecho en el escritorio, abre _Editar widgets_ una vez y vuelve a intentar.
 

@@ -19,12 +19,35 @@ import android.util.Log;
  */
 public final class CrosspadTileService extends TileService {
     private static final String TAG = "CrosspadTile";
+    /** If the service has not bound by then, the tile stops saying it is turning on. */
+    private static final long TURNING_ON_TIMEOUT_MS = 5000;
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static volatile CrosspadTileService listening;
+    /** True after a tap asked the system to bind the service and it has not come up yet. */
+    private static volatile boolean turningOn;
+    private static Context turningOnApp;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    private static final Runnable TURNING_ON_TIMEOUT = () -> {
+        if (!turningOn) {
+            return;
+        }
+        if (EdgeService.isRunning()) {
+            turningOn = false;
+            return;
+        }
+        turningOn = false;
+        if (turningOnApp != null) {
+            refresh(turningOnApp);
+        }
+    };
+
     static void refresh(Context context) {
+        KeepAliveService.refresh(context);
+        MainActivity.refresh(context);
         CrosspadTileService current = listening;
         if (current != null) {
             current.mainHandler.post(current::publish);
@@ -39,9 +62,33 @@ public final class CrosspadTileService extends TileService {
         }
     }
 
+    static boolean isTurningOn() {
+        return turningOn;
+    }
+
+    static void beginTurningOn(Context context) {
+        turningOn = true;
+        turningOnApp = context.getApplicationContext();
+        MAIN.removeCallbacks(TURNING_ON_TIMEOUT);
+        MAIN.postDelayed(TURNING_ON_TIMEOUT, TURNING_ON_TIMEOUT_MS);
+        refresh(turningOnApp);
+    }
+
+    static void clearTurningOn() {
+        turningOn = false;
+        MAIN.removeCallbacks(TURNING_ON_TIMEOUT);
+    }
+
+    static void serviceCameUp() {
+        clearTurningOn();
+    }
+
     @Override
     public void onStartListening() {
         listening = this;
+        AccessoryLink.reopenAttached(this);
+        Availability.publish(this);
+        KeepAliveService.sync(this);
         publish();
     }
 
@@ -54,22 +101,27 @@ public final class CrosspadTileService extends TileService {
 
     @Override
     public void onClick() {
-        if (!EdgeService.isRunning()) {
-            openAccessibilitySettings();
-            return;
-        }
-        if (Availability.isOn(this)) {
-            Availability.setOn(this, false);
-            publish();
-            return;
-        }
-        unlockAndRun(() -> {
-            if (!EdgeService.isRunning()) {
-                openAccessibilitySettings();
-                return;
+        AccessoryLink.reopenAttached(this);
+        CrosspadToggle.onTap(this, new CrosspadToggle.Host() {
+            @Override
+            public void unlockThen(Runnable action) {
+                // unlockAndRun closes the panel even when there is nothing to unlock.
+                if (isLocked()) {
+                    unlockAndRun(action);
+                } else {
+                    action.run();
+                }
             }
-            Availability.setOn(this, true);
-            publish();
+
+            @Override
+            public void openAccessibilitySettings() {
+                CrosspadTileService.this.openAccessibilitySettings();
+            }
+
+            @Override
+            public void refresh() {
+                publish();
+            }
         });
     }
 
@@ -80,12 +132,14 @@ public final class CrosspadTileService extends TileService {
         }
         tile.setLabel(getString(R.string.app_name));
         tile.setIcon(Icon.createWithResource(this, R.drawable.ic_crosspad_tile));
-        if (!EdgeService.isRunning()) {
-            tile.setState(Tile.STATE_INACTIVE);
-            tile.setSubtitle(getString(R.string.tile_need_accessibility));
-        } else if (!Availability.isOn(this)) {
+        if (!Availability.isOn(this)) {
             tile.setState(Tile.STATE_INACTIVE);
             tile.setSubtitle(getString(R.string.tile_off));
+        } else if (!EdgeService.isRunning()) {
+            tile.setState(Tile.STATE_INACTIVE);
+            tile.setSubtitle(getString(turningOn
+                    ? R.string.tile_turning_on
+                    : R.string.tile_need_accessibility));
         } else if (AccessoryLink.isConnected() || EdgeService.isAdbMacConnected()) {
             tile.setState(Tile.STATE_ACTIVE);
             tile.setSubtitle(getString(R.string.tile_connected));

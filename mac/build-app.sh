@@ -30,6 +30,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <string>es</string>
     <key>CFBundleIdentifier</key>
     <string>app.crosspad.mac</string>
+    <key>CFBundleIconFile</key>
+    <string>Crosspad</string>
+    <key>CFBundleIconName</key>
+    <string>Crosspad</string>
     <key>CFBundleName</key>
     <string>Crosspad</string>
     <key>CFBundleDisplayName</key>
@@ -51,6 +55,23 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# The icon's layers are in Icon/Crosspad.icon (Icon Composer format); actool comes with Xcode.
+add_icon() {
+  if ! xcrun --find actool >/dev/null 2>&1; then
+    echo "Xcode is not installed; the app icon was left out"
+    return 0
+  fi
+  local resources="$APP/Contents/Resources"
+  mkdir -p "$resources"
+  xcrun actool "$HERE/Icon/Crosspad.icon" --compile "$resources" --app-icon Crosspad \
+    --output-partial-info-plist "$HERE/build/icon-info.plist" \
+    --platform macosx --target-device mac --minimum-deployment-target 15.0 >/dev/null
+  if [[ ! -f "$resources/Crosspad.icns" ]]; then
+    echo "The app icon did not build" >&2
+    exit 1
+  fi
+}
 
 embed_controls() {
   if ! xcodebuild -version >/dev/null 2>&1; then
@@ -96,6 +117,7 @@ forget_local_copy() {
   fi
 }
 
+add_icon
 embed_controls
 
 status=0

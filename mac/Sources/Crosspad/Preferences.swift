@@ -12,6 +12,8 @@ struct Preferences {
     private static let enabledKey = "isEnabled"
     private static let tabletPlacementKey = "tabletPlacement"
     private static let tabletNameKey = "tabletName"
+    private static let linkModeKey = "tabletLinkMode"
+    private static let wirelessSerialKey = "lastWirelessSerial"
 
     private let defaults = UserDefaults.standard
 
@@ -29,6 +31,18 @@ struct Preferences {
     var lastWirelessAddress: String? {
         get { defaults.string(forKey: Self.wirelessAddressKey) }
         nonmutating set { defaults.set(newValue, forKey: Self.wirelessAddressKey) }
+    }
+
+    /// Last wireless adb serial, including an mDNS TLS name whose port later changes.
+    var lastWirelessSerial: String? {
+        get { defaults.string(forKey: Self.wirelessSerialKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.wirelessSerialKey) }
+    }
+
+    /// Cable, Wi-Fi, or automatic. Missing key means the person has never chosen.
+    var linkMode: TabletLinkMode {
+        get { defaults.string(forKey: Self.linkModeKey).flatMap(TabletLinkMode.init(rawValue:)) ?? .automatic }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Self.linkModeKey) }
     }
 
     var commandRole: CommandRole {

@@ -7,4 +7,27 @@
     <string name="tile_waiting">Waiting for the Mac</string>
     <string name="tile_off">Off</string>
     <string name="tile_need_accessibility">Turn on in Accessibility</string>
+    <string name="tile_turning_on">Turning on</string>
+    <string name="notification_cable">Connected to the Mac by cable</string>
+    <string name="notification_wifi">Connected to the Mac by Wi-Fi</string>
+    <string name="notification_waiting">Waiting for the Mac</string>
+    <string name="notification_turn_off">Turn off</string>
+    <string name="home_share">Share with the Mac</string>
+    <string name="home_setup">To keep it working</string>
+    <string name="home_state_cable">Connected to the Mac by cable</string>
+    <string name="home_state_wifi">Connected to the Mac by Wi-Fi</string>
+    <string name="home_state_waiting">Waiting for the Mac</string>
+    <string name="home_state_needs_accessibility">Accessibility is off</string>
+    <string name="home_state_off">Off</string>
+    <string name="home_accessibility">Accessibility</string>
+    <string name="home_accessibility_why">Lets the pointer return to the Mac</string>
+    <string name="home_autostart">Autostart</string>
+    <string name="home_autostart_why">Comes back if HyperOS closes it</string>
+    <string name="home_battery">Unrestricted battery</string>
+    <string name="home_battery_why">Keeps the link when the screen turns off</string>
+    <string name="home_notifications">Notifications</string>
+    <string name="home_notifications_why">Shows that Crosspad is on</string>
+    <string name="home_done">Done</string>
+    <string name="home_needed">Turn on</string>
+    <string name="home_check_settings">Check</string>
 </resources>

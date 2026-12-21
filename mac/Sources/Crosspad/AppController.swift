@@ -7,6 +7,8 @@ import CrosspadCore
 @MainActor
 final class AppController: InputTapDelegate {
     private static let reconnectDelay: Duration = .seconds(3)
+    /// How often automatic mode looks for a cable that appeared while on Wi-Fi.
+    private static let cableWatchInterval: Duration = .seconds(2)
     private static let armTimeout: Duration = .milliseconds(1500)
     /// Within this many points of the crossing edge the tablet radio is woken ahead of time.
     private static let wakeDistance = 150.0
@@ -31,11 +33,14 @@ final class AppController: InputTapDelegate {
     private var connection: TabletConnection?
     private var armTimer: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var cableWatchTask: Task<Void, Never>?
     /// Identifies the current connection attempt so late callbacks from an old one are ignored.
     private var generation = 0
     private var connecting = false
     /// Edge loss while scrcpy or the input server is still starting; applied when the attempt ends.
     private var pendingLoss = PendingLinkLoss()
+    /// Counts a silent push toward the return edge when the strip does not answer.
+    private var returnEscape: ReturnEscape?
 
     init(adb: Adb) {
         self.adb = adb
@@ -47,7 +52,8 @@ final class AppController: InputTapDelegate {
         arrangeWindow = ArrangementWindowController(session: arrangeSession)
         status = StatusMenu(
             speed: preferences.pointerSpeed, commandRole: preferences.commandRole,
-            smoothness: preferences.wifiSmoothness, enabled: preferences.isEnabled)
+            smoothness: preferences.wifiSmoothness, enabled: preferences.isEnabled,
+            linkMode: preferences.linkMode)
         tap.delegate = self
         tap.speed = preferences.pointerSpeed
         tap.commandRole = preferences.commandRole
@@ -76,6 +82,9 @@ final class AppController: InputTapDelegate {
             preferences.wifiSmoothness = smoothness
             connection?.setSmoothness(smoothness)
         }
+        status.onLinkModeChange = { [weak self] mode in
+            self?.setLinkMode(mode)
+        }
     }
 
     func start() {
@@ -86,7 +95,13 @@ final class AppController: InputTapDelegate {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.displaysChanged() }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.connection?.noteSystemWake() }
+        }
         installTap(prompt: true)
+        startCableWatch()
     }
 
     func shutdown() {
@@ -95,6 +110,7 @@ final class AppController: InputTapDelegate {
             cursor.release(at: nil)
         }
         tap.forwarding = false
+        cableWatchTask?.cancel()
         connection?.stop()
         sharingNotifications.publishOff()
     }
@@ -129,7 +145,9 @@ final class AppController: InputTapDelegate {
         status.show("Buscando la tablet…")
         let adb = self.adb
         let lastWirelessAddress = preferences.lastWirelessAddress
+        let lastWirelessSerial = preferences.lastWirelessSerial
         let smoothness = preferences.wifiSmoothness
+        let mode = preferences.linkMode
         Task.detached { [weak self] in
             let lost: @Sendable (String) -> Void = { reason in
                 DispatchQueue.main.async { self?.linkLost(reason, attempt: attempt) }
@@ -138,15 +156,48 @@ final class AppController: InputTapDelegate {
                 DispatchQueue.main.async { self?.handleHelper(event, attempt: attempt) }
             }
             do {
-                let connection = try Self.connectOverUSB(onEvent: onEvent, onLost: lost)
-                    ?? Self.connectOverAdb(adb: adb, lastWirelessAddress: lastWirelessAddress, smoothness: smoothness,
-                                           onEvent: onEvent, onLost: lost,
-                                           onClipboard: { text in DispatchQueue.main.async { self?.tabletCopied(text) } })
+                let connection = try Self.connect(
+                    mode: mode, adb: adb, lastWirelessAddress: lastWirelessAddress,
+                    lastWirelessSerial: lastWirelessSerial, smoothness: smoothness,
+                    onEvent: onEvent, onLost: lost,
+                    onClipboard: { text in DispatchQueue.main.async { self?.tabletCopied(text) } })
                 DispatchQueue.main.async { self?.connected(connection, attempt: attempt) }
             } catch {
                 DispatchQueue.main.async { self?.connectFailed(error, attempt: attempt) }
             }
         }
+    }
+
+    /// Opens exactly one link for the chosen mode. Wi-Fi only never touches USB accessory mode.
+    nonisolated private static func connect(
+        mode: TabletLinkMode, adb: Adb, lastWirelessAddress: String?, lastWirelessSerial: String?,
+        smoothness: WifiSmoothness,
+        onEvent: @escaping @Sendable (HelperEvent) -> Void, onLost: @escaping @Sendable (String) -> Void,
+        onClipboard: @escaping @Sendable (String) -> Void
+    ) throws -> TabletConnection {
+        // Decided without asking adb: running it would start its server, which takes the cable.
+        let cablePresent = mode != .wifiOnly && UsbAccessoryConnection.cableTabletPresent()
+        if TabletLinkChooser.choose(
+            mode: mode, cablePresent: cablePresent, devices: [], preferredWireless: nil) == .usbAccessory,
+            let usb = try connectOverUSB(onEvent: onEvent, onLost: onLost) {
+            return usb
+        }
+        // No cable, or adb already holds it.
+        func chooseAdb() -> TabletLinkChoice {
+            TabletLinkChooser.choose(
+                mode: mode, cablePresent: false, devices: (try? TabletLinks.devices(adb: adb)) ?? [],
+                preferredWireless: lastWirelessSerial)
+        }
+        var choice = chooseAdb()
+        if choice == .unavailable, mode != .cableOnly {
+            TabletLinks.reconnectKnownWireless(
+                adb: adb, serial: lastWirelessSerial, address: lastWirelessAddress)
+            choice = chooseAdb()
+        }
+        guard case .adb(let serial) = choice else { throw TabletLinksError.noTablet }
+        return try connectOverAdb(
+            adb: adb, serial: serial, smoothness: smoothness,
+            onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
     }
 
     /// USB accessory first: it needs no developer options. Nil when there is no USB tablet, or when
@@ -169,11 +220,10 @@ final class AppController: InputTapDelegate {
     }
 
     nonisolated private static func connectOverAdb(
-        adb: Adb, lastWirelessAddress: String?, smoothness: WifiSmoothness,
+        adb: Adb, serial: String, smoothness: WifiSmoothness,
         onEvent: @escaping @Sendable (HelperEvent) -> Void, onLost: @escaping @Sendable (String) -> Void,
         onClipboard: @escaping @Sendable (String) -> Void
     ) throws -> TabletConnection {
-        let serial = try TabletLinks.chooseSerial(adb: adb, lastWirelessAddress: lastWirelessAddress)
         let links = TabletLinks(adb: adb, serial: serial)
         do {
             try links.edge.start(onEvent: onEvent, onLost: onLost)
@@ -197,8 +247,11 @@ final class AppController: InputTapDelegate {
         self.connection = connection
         tap.typesText = connection.typesText
         tap.usesTouchpadScroll = connection.supportsTouchpad
-        if let links = connection as? TabletLinks, links.isWireless, links.serial.contains(":") {
-            preferences.lastWirelessAddress = links.serial
+        if let links = connection as? TabletLinks, links.isWireless {
+            preferences.lastWirelessSerial = links.serial
+            if links.serial.contains(":") {
+                preferences.lastWirelessAddress = links.serial
+            }
         }
         Log.app.notice("Tablet connected over \(connection.summary, privacy: .public)")
         if let name = connection.deviceName {
@@ -217,20 +270,20 @@ final class AppController: InputTapDelegate {
         guard attempt == generation else { return }
         connecting = false
         Log.app.error("Connection failed: \(String(describing: error), privacy: .public)")
-        status.show(Self.statusText(for: error))
+        status.show(Self.statusText(for: error, mode: preferences.linkMode))
         refreshArrangeWindow()
         scheduleReconnect()
     }
 
     /// What the person can do about it, in the menu bar.
-    private static func statusText(for error: Error) -> String {
+    private static func statusText(for error: Error, mode: TabletLinkMode) -> String {
         switch error as? UsbAccessoryError {
         case .helperNotAnswering:
             "Abre Crosspad en la tablet y acepta el aviso del accesorio USB"
         case .protocolTooOld:
             "Esta tablet no permite mouse y teclado por USB"
         default:
-            "Conecta la tablet con el cable USB…"
+            TabletLinkChooser.missingStatus(for: mode)
         }
     }
 
@@ -282,6 +335,57 @@ final class AppController: InputTapDelegate {
         preferences.isEnabled = enabled
         handle(enabled ? .turnedOn : .turnedOff)
         refreshArrangeWindow()
+    }
+
+    /// Changing the menu choice drops the current link so nothing reconnects with the old mode.
+    private func setLinkMode(_ mode: TabletLinkMode) {
+        guard mode != preferences.linkMode else { return }
+        preferences.linkMode = mode
+        status.mark(linkMode: mode)
+        if case .remote = bridge.state {
+            handle(.emergencyRelease)
+        }
+        if bridge.state != .off, bridge.state != .offline {
+            handle(.linkLost)
+        }
+        stopLink()
+        if bridge.state != .off {
+            connect()
+        }
+        refreshArrangeWindow()
+    }
+
+    private func startCableWatch() {
+        cableWatchTask?.cancel()
+        cableWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: AppController.cableWatchInterval)
+                guard !Task.isCancelled else { return }
+                self?.moveToCableIfIdle()
+            }
+        }
+    }
+
+    /// Automatic mode takes the cable only while the Mac has the cursor, never mid-crossing.
+    private func moveToCableIfIdle() {
+        // Looking for USB devices costs; it only matters while on Wi-Fi.
+        guard connection?.isWireless == true else { return }
+        let macHasCursor: Bool
+        if case .remote = bridge.state {
+            macHasCursor = false
+        } else {
+            macHasCursor = bridge.state != .off
+        }
+        guard TabletLinkChooser.shouldMoveToCable(
+            mode: preferences.linkMode,
+            usingWireless: connection?.isWireless == true,
+            cablePresent: UsbAccessoryConnection.cableTabletPresent(),
+            macHasCursor: macHasCursor),
+            !connecting
+        else { return }
+        handle(.linkLost)
+        stopLink()
+        connect()
     }
 
     private func openArrangeWindow() {
@@ -341,7 +445,10 @@ final class AppController: InputTapDelegate {
                 id: MacCrossing.tabletID,
                 name: TabletArrangementStatus.name(connection?.deviceName ?? preferences.tabletName),
                 status: TabletArrangementStatus.text(
-                    sharingOn: bridge.state != .off, tabletPaused: paused, connected: connected, wireless: wireless),
+                    sharingOn: bridge.state != .off,
+                    pause: paused ? bridge.tabletAvailability : nil,
+                    connected: connected, wireless: wireless,
+                    missing: TabletLinkChooser.missingStatus(for: preferences.linkMode)),
                 isConnected: connected && bridge.state != .off && !paused),
         ]
     }
@@ -355,11 +462,14 @@ final class AppController: InputTapDelegate {
     // MARK: Bridge
 
     private func handleHelper(_ event: HelperEvent, attempt: Int) {
+        guard attempt == generation else { return }
         switch event {
         case .edge(let edge):
-            handle(.tabletEdge(edge), attempt: attempt)
-        case .availability(let available):
-            handle(.tabletAvailability(available), attempt: attempt)
+            // The strip answered, so a later long push is ordinary use, not a silent escape.
+            returnEscape?.reset()
+            handle(.tabletEdge(edge))
+        case .availability(let availability):
+            handle(.tabletAvailability(availability))
         }
     }
 
@@ -389,6 +499,8 @@ final class AppController: InputTapDelegate {
             connection?.keepAwakeUntilReleased()
             cursor.capture()
             tap.forwarding = true
+            connection?.setTabletHasCursor(true)
+            returnEscape = ReturnEscape(returnEdge: tabletSide.returnEdge)
             armTimer?.cancel()
             armTimer = Task { [weak self] in
                 try? await Task.sleep(for: AppController.armTimeout)
@@ -400,9 +512,11 @@ final class AppController: InputTapDelegate {
         case let .releaseMac(y):
             endRemote()
             cursor.release(at: macEdge.returnPoint(y: y, from: crossingDisplay, side: crossingSide ?? tabletSide))
+            moveToCableIfIdle()
         case .releaseMacInPlace:
             endRemote()
             cursor.release(at: nil)
+            moveToCableIfIdle()
         case .startLink:
             connect()
         case .stopLink:
@@ -416,6 +530,8 @@ final class AppController: InputTapDelegate {
         armTimer?.cancel()
         armTimer = nil
         tap.forwarding = false
+        connection?.setTabletHasCursor(false)
+        returnEscape = nil
         // Release any button, key or touchpad contact still held on the tablet, so a drag, a key
         // or a scroll does not stay stuck. The sends are queued; stop() drains them before closing.
         connection?.sendMouse(dx: 0, dy: 0, wheel: 0, pan: 0, buttons: [])
@@ -437,7 +553,7 @@ final class AppController: InputTapDelegate {
             status.show("Listo: lleva el cursor al borde \(edge)")
         case .paused:
             status.setSharingEnabled(true)
-            status.show("Desactivado en la tablet: actívalo en sus ajustes rápidos")
+            status.show(bridge.tabletAvailability.pauseStatus)
         case .remote:
             status.setSharingEnabled(true)
             status.show("Usando la tablet · Control+Opción+Esc para volver")
@@ -494,6 +610,13 @@ final class AppController: InputTapDelegate {
 
     func tapForwardMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons) {
         connection?.sendMouse(dx: dx, dy: dy, wheel: wheel, pan: pan, buttons: buttons)
+        guard case .remote = bridge.state, var escape = returnEscape else { return }
+        let escaped = escape.moved(dx: dx, buttonHeld: !buttons.isEmpty)
+        returnEscape = escape
+        if escaped {
+            Log.bridge.error("Return strip silent; giving the cursor back after a long push toward the return edge")
+            handle(.returnEscape)
+        }
     }
 
     func tapForwardKeyboard(_ report: [UInt8]) {

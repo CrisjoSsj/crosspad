@@ -14,7 +14,10 @@ final class EdgeEvents {
     static final byte ENTER = 1;
     static final byte MOVE = 2;
     static final byte EXIT = 3;
-    /** 1 = the tablet accepts the cursor; 0 = switched off in Quick Settings. */
+    /**
+     * 0 = switched off in Quick Settings; 1 = accepts the cursor;
+     * 2 = switched on, but the accessibility service is not running.
+     */
     static final byte AVAILABILITY = 4;
 
     /** Commands from the Mac (one byte each). Hello asks for the greeting again. */
@@ -42,13 +45,20 @@ final class EdgeEvents {
     }
 
     static byte[] encodeAvailability(boolean available) {
-        int value = available ? 1 : 0;
+        return encodeAvailability(available ? AvailabilityValue.ACCEPTS : AvailabilityValue.OFF);
+    }
+
+    static byte[] encodeAvailability(int value) {
         return new byte[] {AVAILABILITY, (byte) (value >>> 8), (byte) value};
     }
 
     /** Magic and availability travel together so the Mac never sees a greeting without the switch. */
     static byte[] greeting(boolean available) {
-        byte[] availability = encodeAvailability(available);
+        return greeting(available ? AvailabilityValue.ACCEPTS : AvailabilityValue.OFF);
+    }
+
+    static byte[] greeting(int value) {
+        byte[] availability = encodeAvailability(value);
         byte[] greeting = new byte[MAGIC.length + availability.length];
         System.arraycopy(MAGIC, 0, greeting, 0, MAGIC.length);
         System.arraycopy(availability, 0, greeting, MAGIC.length, availability.length);

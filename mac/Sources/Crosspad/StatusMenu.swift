@@ -9,6 +9,7 @@ final class StatusMenu: NSObject {
     var onSpeedChange: ((PointerSpeed) -> Void)?
     var onCommandRoleChange: ((CommandRole) -> Void)?
     var onSmoothnessChange: ((WifiSmoothness) -> Void)?
+    var onLinkModeChange: ((TabletLinkMode) -> Void)?
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let stateItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -17,8 +18,10 @@ final class StatusMenu: NSObject {
     private var speedItems: [PointerSpeed: NSMenuItem] = [:]
     private var roleItems: [CommandRole: NSMenuItem] = [:]
     private var smoothnessItems: [WifiSmoothness: NSMenuItem] = [:]
+    private var linkModeItems: [TabletLinkMode: NSMenuItem] = [:]
 
-    init(speed: PointerSpeed, commandRole: CommandRole, smoothness: WifiSmoothness, enabled: Bool) {
+    init(speed: PointerSpeed, commandRole: CommandRole, smoothness: WifiSmoothness, enabled: Bool,
+         linkMode: TabletLinkMode) {
         super.init()
         item.button?.image = MenuBarIcon.image()
         let menu = NSMenu()
@@ -30,6 +33,12 @@ final class StatusMenu: NSObject {
         let arrangeItem = NSMenuItem(title: "Ordenar equipos…", action: #selector(openArrange(_:)), keyEquivalent: "")
         arrangeItem.target = self
         menu.addItem(arrangeItem)
+        menu.addItem(submenu(title: "Conexión con la tablet", items: TabletLinkMode.allCases.map { mode in
+            let entry = NSMenuItem(title: Self.title(for: mode), action: #selector(chooseLinkMode(_:)), keyEquivalent: "")
+            entry.representedObject = mode.rawValue
+            linkModeItems[mode] = entry
+            return entry
+        }))
         menu.addItem(submenu(title: "Velocidad del cursor en la tablet", items: PointerSpeed.allCases.map { speed in
             let entry = NSMenuItem(title: Self.title(for: speed), action: #selector(chooseSpeed(_:)), keyEquivalent: "")
             entry.representedObject = speed.rawValue
@@ -57,6 +66,7 @@ final class StatusMenu: NSObject {
         mark(speed: speed)
         mark(role: commandRole)
         mark(smoothness: smoothness)
+        mark(linkMode: linkMode)
     }
 
     func show(_ text: String) {
@@ -95,6 +105,18 @@ final class StatusMenu: NSObject {
         guard let raw = sender.representedObject as? String, let level = WifiSmoothness(rawValue: raw) else { return }
         mark(smoothness: level)
         onSmoothnessChange?(level)
+    }
+
+    @objc private func chooseLinkMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = TabletLinkMode(rawValue: raw) else { return }
+        mark(linkMode: mode)
+        onLinkModeChange?(mode)
+    }
+
+    func mark(linkMode: TabletLinkMode) {
+        for (candidate, entry) in linkModeItems {
+            entry.state = candidate == linkMode ? .on : .off
+        }
     }
 
     private func mark(smoothness: WifiSmoothness) {
@@ -167,6 +189,14 @@ final class StatusMenu: NSObject {
         case .responsive: "Respuesta rápida (10 ms)"
         case .balanced: "Equilibrado (40 ms)"
         case .smooth: "Muy suave, como pantalla extendida (80 ms)"
+        }
+    }
+
+    private static func title(for mode: TabletLinkMode) -> String {
+        switch mode {
+        case .automatic: "Automática (cable primero)"
+        case .cableOnly: "Solo cable"
+        case .wifiOnly: "Solo Wi‑Fi"
         }
     }
 

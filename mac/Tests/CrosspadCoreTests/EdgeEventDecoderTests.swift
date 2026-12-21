@@ -41,15 +41,16 @@ struct EdgeEventDecoderTests {
     @Test("The greeting is magic followed by an availability frame")
     func decodesGreetingAvailability() throws {
         var decoder = EdgeEventDecoder()
-        #expect(try decoder.feed(Array("PNT1".utf8) + [4, 0, 1]) == [.availability(true)])
-        #expect(try decoder.feed([4, 0, 0]) == [.availability(false)])
+        #expect(try decoder.feed(Array("PNT1".utf8) + [4, 0, 1]) == [.availability(.accepting)])
+        #expect(try decoder.feed([4, 0, 0]) == [.availability(.switchedOff)])
+        #expect(try decoder.feed([4, 0, 2]) == [.availability(.serviceMissing)])
     }
 
-    @Test("An availability value other than 0 or 1 is a decode error")
+    @Test("An availability value other than 0, 1 or 2 is a decode error")
     func rejectsBadAvailability() {
         var decoder = EdgeEventDecoder()
-        #expect(throws: EdgeEventDecoder.DecodeError.badAvailability(2)) {
-            try decoder.feed(Array("PNT1".utf8) + [4, 0, 2])
+        #expect(throws: EdgeEventDecoder.DecodeError.badAvailability(3)) {
+            try decoder.feed(Array("PNT1".utf8) + [4, 0, 3])
         }
     }
 
@@ -58,8 +59,8 @@ struct EdgeEventDecoderTests {
         var decoder = EdgeEventDecoder()
         let first = Array("PNT1".utf8) + [4, 0, 1, 1, 0x00, 0x00]
         let second = Array("PNT1".utf8) + [4, 0, 0, 3, 0x80, 0x00]
-        #expect(try decoder.feed(first) == [.availability(true), .edge(.enter(y: 0.0))])
-        #expect(try decoder.feed(second) == [.availability(false), .edge(.exit(y: 32768.0 / 65535.0))])
+        #expect(try decoder.feed(first) == [.availability(.accepting), .edge(.enter(y: 0.0))])
+        #expect(try decoder.feed(second) == [.availability(.switchedOff), .edge(.exit(y: 32768.0 / 65535.0))])
     }
 
     @Test("A greeting split at every byte still decodes")
@@ -70,7 +71,7 @@ struct EdgeEventDecoderTests {
         for byte in bytes {
             events += try decoder.feed([byte])
         }
-        #expect(events == [.availability(true), .availability(false)])
+        #expect(events == [.availability(.accepting), .availability(.switchedOff)])
     }
 
     @Test("A repeated magic that is not PNT1 is rejected")

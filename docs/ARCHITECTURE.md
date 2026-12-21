@@ -17,6 +17,11 @@ Crosspad has two parts: a macOS menu bar app (`mac/`) and a small Android helper
 
 Switching off on either side while the tablet has the input returns the cursor to the Mac first. Switching off on the Mac works from any state.
 
+Two ways back need nothing from the tablet, because its app can die while the cursor is there:
+
+- **Heartbeat** (`LinkHeartbeat`, USB): the Mac says hello every second and the helper greets back. Three seconds of silence is a lost link. Over USB this is the only sign, since the accessory stays open in the tablet's kernel after its app is killed. Over adb the socket closes by itself.
+- **Long push** (`ReturnEscape`): pushing towards the return edge for more than the parking distance, with no answer from the strip, gives the cursor back.
+
 Every remote state has a way back to the Mac. If the event tap is disabled by macOS while remote, the cursor is released too.
 
 ## Transports
@@ -50,10 +55,18 @@ If the tablet is already in accessory mode but the helper does not answer (its a
 
 The same bytes on both transports (`EdgeEvents.java`, `EdgeEventDecoder.swift`):
 
-- Tablet → Mac: the greeting is the magic `PNT1` and one availability frame; it may be repeated between frames. Every frame has 3 bytes: a type and a big-endian `u16`. Types 1 enter, 2 move and 3 exit the edge strip carry the pointer height as a fraction of the screen. Type 4 is availability: 1 accepts the cursor, 0 switched off in quick settings.
-- Mac → tablet: one-byte commands (`HelperCommand`): `0x01` hello (greet again), `0x02` goodbye (USB only: the Mac stopped using the link, although the accessory stays open), `0x21`/`0x22` next/previous app, `0x23` toggle recent apps, `0x31`/`0x32` put the return strip on the left/right edge.
+- Tablet → Mac: the greeting is the magic `PNT1` and one availability frame; it may be repeated between frames. Every frame has 3 bytes: a type and a big-endian `u16`. Types 1 enter, 2 move and 3 exit the edge strip carry the pointer height as a fraction of the screen. Type 4 is availability: 1 accepts the cursor, 0 switched off on the tablet, 2 switched on but without its accessibility service, so there is no return strip.
+- Mac → tablet: one-byte commands (`HelperCommand`): `0x01` hello (greet again; also the heartbeat), `0x02` goodbye (USB only: the Mac stopped using the link, although the accessory stays open), `0x21`/`0x22` next/previous app, `0x23` toggle recent apps, `0x31`/`0x32` put the return strip on the left/right edge.
 
 The Mac app and the helper must be updated together: the Mac waits for the availability frame.
+
+## Choosing the link
+
+`TabletLinkChooser` picks one link from the menu mode: automatic (cable first), cable only or Wi-Fi only. The USB accessory is tried before adb is even run, because starting adb's server takes the cable when USB debugging is on. Wi-Fi reconnects only to a tablet already used, through adb's encrypted wireless debugging; `adb tcpip` is never used, since it would send everything typed in the clear.
+
+## Staying alive on the tablet
+
+While switched on, the helper runs as a foreground service (`KeepAliveService`); switched off, it removes its strips and accepts no input. HyperOS "clean all" kills foreground services too, and then marks the accessibility service as crashed. Only apps locked in recents are spared. If `WRITE_SECURE_SETTINGS` was granted over adb, the helper restores its own accessibility service after a kill, and uses the permission for nothing else; without it, the person turns it on again.
 
 ## Control Center switch
 

@@ -17,11 +17,13 @@ public enum MacCrossing {
 /// Texts and the fallback name shown for the tablet in Ordenar equipos.
 public enum TabletArrangementStatus {
     public static func text(
-        sharingOn: Bool, tabletPaused: Bool, connected: Bool, wireless: Bool
+        sharingOn: Bool, pause: TabletAvailability?, connected: Bool, wireless: Bool,
+        missing: String = "Sin conexión"
     ) -> String {
         if !sharingOn { return "Crosspad está desactivado" }
-        if tabletPaused { return "Desactivada en la tablet" }
-        if !connected { return "Sin conexión" }
+        if pause == .serviceMissing { return "Falta activar Accesibilidad en la tablet" }
+        if pause == .switchedOff { return "Desactivada en la tablet" }
+        if !connected { return missing }
         return wireless ? "Conectada por Wi‑Fi" : "Conectada por cable"
     }
 

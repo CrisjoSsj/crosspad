@@ -84,6 +84,14 @@ final class FakePC: @unchecked Sendable {
         }
     }
 
+    /// Cuts the connection and keeps listening, like a short network failure.
+    func dropConnection() {
+        queue.sync {
+            connection?.cancel()
+            connection = nil
+        }
+    }
+
     func confirmCode() {
         queue.async { [self] in
             pcConfirmed = true

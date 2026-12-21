@@ -171,6 +171,21 @@ struct PCLinkIntegrationTests {
         } })
     }
 
+    @Test("A retry left over from the last loss does not cut the new connection")
+    func leftoverRetryLeavesTheLinkAlone() throws {
+        let world = try World(script: .pairThenServe)
+        defer { world.stop() }
+        try world.pairAndConnect()
+        world.pc.dropConnection()
+        try waitUntil({ world.box.states.contains(.lost) })
+        world.link.connect(host: "127.0.0.1", port: world.pc.port)
+        try waitUntil({ world.box.connected })
+        let before = world.box.states.count
+        Thread.sleep(forTimeInterval: 2.5)
+        #expect(world.box.connected)
+        #expect(world.box.states.count == before)
+    }
+
     @Test("Closing the link from this side gives the cursor back")
     func stoppingGivesTheCursorBack() throws {
         let world = try World(script: .pairThenServe)

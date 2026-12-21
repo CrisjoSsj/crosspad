@@ -518,6 +518,8 @@ public final class PCLink: @unchecked Sendable {
             case .connected:
                 connected = true
                 retry.reset()
+                // Still queued when something else, such as the PC showing up, connected first.
+                retryWork?.cancel()
                 stuckProblem = nil
                 lastReportedError = nil
                 setState(.connected)

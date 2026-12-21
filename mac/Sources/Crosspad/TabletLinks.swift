@@ -16,13 +16,24 @@ final class TabletLinks: @unchecked Sendable {
     let edge: EdgeLinkClient
     let scrcpy: ScrcpySession
     let input: InputSession
+    /// `ro.product.model`, read once the links are up.
+    private(set) var model: String?
 
     init(adb: Adb, serial: String) {
         let device = adb.device(serial)
         self.serial = serial
+        self.adb = device
         edge = EdgeLinkClient(adb: device)
         scrcpy = ScrcpySession(adb: device)
         input = InputSession(adb: device)
+    }
+
+    private let adb: Adb
+
+    func readModel() {
+        model = (try? adb.run(["shell", "getprop", "ro.product.model"]))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if model?.isEmpty == true { model = nil }
     }
 
     var isWireless: Bool {

@@ -1,5 +1,6 @@
 package app.crosspad.tablet;
 
+import android.content.Context;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Process;
@@ -27,13 +28,15 @@ final class EdgeLink {
         void onCommand(int command);
     }
 
+    private final Context context;
     private final CommandListener commandListener;
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
     private volatile LocalServerSocket server;
     private volatile LocalSocket client;
     private volatile boolean running;
 
-    EdgeLink(CommandListener commandListener) {
+    EdgeLink(Context context, CommandListener commandListener) {
+        this.context = context.getApplicationContext();
         this.commandListener = commandListener;
     }
 
@@ -58,6 +61,10 @@ final class EdgeLink {
                 closeClient(current);
             }
         });
+    }
+
+    boolean isConnected() {
+        return client != null;
     }
 
     void stop() {
@@ -100,7 +107,8 @@ final class EdgeLink {
                 closeClient(previous);
             }
             Log.i(TAG, "Mac connected");
-            send(EdgeEvents.MAGIC);
+            send(Availability.greeting(context));
+            CrosspadTileService.refresh(context);
             Thread reader = new Thread(() -> readCommands(socket), "crosspad-edge-commands");
             reader.setDaemon(true);
             reader.start();
@@ -113,13 +121,16 @@ final class EdgeLink {
             int command;
             while ((command = input.read()) != -1) {
                 if (command == EdgeEvents.COMMAND_HELLO) {
-                    send(EdgeEvents.MAGIC);
-                } else {
+                    send(Availability.greeting(context));
+                } else if (command != EdgeEvents.COMMAND_GOODBYE) {
+                    // The adb socket closing is what drops the link; goodbye is not unknown.
                     commandListener.onCommand(command);
                 }
             }
         } catch (IOException e) {
             Log.i(TAG, "Command stream ended: " + e.getMessage());
+        } finally {
+            closeClient(socket);
         }
     }
 
@@ -134,10 +145,14 @@ final class EdgeLink {
     }
 
     private void closeClient(LocalSocket socket) {
-        if (client == socket) {
+        boolean ours = client == socket;
+        if (ours) {
             client = null;
         }
         closeQuietly(socket);
+        if (ours) {
+            CrosspadTileService.refresh(context);
+        }
     }
 
     private static void closeQuietly(LocalSocket socket) {

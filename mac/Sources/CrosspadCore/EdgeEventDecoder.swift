@@ -5,44 +5,76 @@ public enum TabletEdgeEvent: Equatable, Sendable {
     case exit(y: Double)
 }
 
-/// Streaming decoder for the helper's wire format: "PNT1", then 3-byte frames (type, u16 big-endian y).
+/// What the helper sends: a hover on the return strip, or whether the tablet still accepts the cursor.
+public enum HelperEvent: Equatable, Sendable {
+    case edge(TabletEdgeEvent)
+    case availability(Bool)
+}
+
+/// Streaming decoder for the helper's wire format: "PNT1", then 3-byte frames (type, u16 big-endian).
+/// The greeting (`PNT1` plus one availability frame) may be repeated at any frame boundary.
 public struct EdgeEventDecoder: Sendable {
     public enum DecodeError: Error, Equatable {
         case badMagic
         case unknownType(UInt8)
+        case badAvailability(UInt16)
     }
 
     private static let magic = Array("PNT1".utf8)
     private static let frameSize = 3
+    /// 'P' is not a frame type, so a repeated greeting is unambiguous at a frame boundary.
+    private static let magicStart = magic[0]
 
     private var buffer: [UInt8] = []
     private var sawMagic = false
 
     public init() {}
 
-    public mutating func feed(_ bytes: [UInt8]) throws -> [TabletEdgeEvent] {
+    public mutating func feed(_ bytes: [UInt8]) throws -> [HelperEvent] {
         buffer.append(contentsOf: bytes)
-        if !sawMagic {
-            guard buffer.count >= Self.magic.count else {
-                guard Self.magic.starts(with: buffer) else { throw DecodeError.badMagic }
-                return []
+        var events: [HelperEvent] = []
+        while true {
+            if !sawMagic {
+                guard try consumeMagic() else { return events }
             }
-            guard buffer.starts(with: Self.magic) else { throw DecodeError.badMagic }
-            buffer.removeFirst(Self.magic.count)
-            sawMagic = true
-        }
-        var events: [TabletEdgeEvent] = []
-        while buffer.count >= Self.frameSize {
+            guard !buffer.isEmpty else { return events }
+            if buffer[0] == Self.magicStart {
+                sawMagic = false
+                continue
+            }
+            guard buffer.count >= Self.frameSize else { return events }
             let type = buffer[0]
-            let y = Double(UInt16(buffer[1]) << 8 | UInt16(buffer[2])) / Double(UInt16.max)
+            let value = UInt16(buffer[1]) << 8 | UInt16(buffer[2])
             buffer.removeFirst(Self.frameSize)
             switch type {
-            case 1: events.append(.enter(y: y))
-            case 2: events.append(.move(y: y))
-            case 3: events.append(.exit(y: y))
-            default: throw DecodeError.unknownType(type)
+            case 1: events.append(.edge(.enter(y: fraction(value))))
+            case 2: events.append(.edge(.move(y: fraction(value))))
+            case 3: events.append(.edge(.exit(y: fraction(value))))
+            case 4:
+                switch value {
+                case 0: events.append(.availability(false))
+                case 1: events.append(.availability(true))
+                default: throw DecodeError.badAvailability(value)
+                }
+            default:
+                throw DecodeError.unknownType(type)
             }
         }
-        return events
+    }
+
+    /// Consumes `PNT1` when it is complete. Returns false while the prefix is still arriving.
+    private mutating func consumeMagic() throws -> Bool {
+        if buffer.count < Self.magic.count {
+            guard Self.magic.starts(with: buffer) else { throw DecodeError.badMagic }
+            return false
+        }
+        guard buffer.starts(with: Self.magic) else { throw DecodeError.badMagic }
+        buffer.removeFirst(Self.magic.count)
+        sawMagic = true
+        return true
+    }
+
+    private func fraction(_ value: UInt16) -> Double {
+        Double(value) / Double(UInt16.max)
     }
 }

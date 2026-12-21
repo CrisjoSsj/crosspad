@@ -8,6 +8,8 @@ Guidance for coding agents working on Crosspad (Universal-Control-style mouse an
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `mac/Sources/CrosspadCore/`        | Pure Swift logic, no system APIs: bridge state machine, HID descriptors and reports, AOA requests, wire protocols, input translation. Every file here has tests. |
 | `mac/Sources/Crosspad/`            | The macOS app: event tap, cursor control, USB (`IOUSBHost`) and adb transports, menu bar.                                                                        |
+| `mac/Sources/CrosspadArrange/`     | SwiftUI view of the _Ordenar equipos_ window, where devices are placed beside the Mac's displays.                                                                |
+| `mac/Controls/`                    | Control Center switch: a sandboxed WidgetKit extension that `build-app.sh` embeds. Its icon and the tablet tile share one drawing.                               |
 | `mac/Tests/CrosspadCoreTests/`     | Swift Testing suites for `CrosspadCore`.                                                                                                                         |
 | `android/src/app/crosspad/tablet/` | The tablet helper: accessibility service with the edge strips, USB accessory link, adb edge link, and `InputServer` (adb Wi-Fi mode only).                       |
 | `android/test/`                    | Plain-Java tests run on the JVM by `android/test.sh`.                                                                                                            |
@@ -18,7 +20,8 @@ Guidance for coding agents working on Crosspad (Universal-Control-style mouse an
 ```bash
 cd mac && swift test          # Mac logic tests
 cd android && ./test.sh       # Tablet logic tests (JDK 17+)
-cd mac && ./build-app.sh      # Package mac/build/Crosspad.app (ad-hoc signed)
+cd mac && ./build-app.sh      # Package mac/build/Crosspad.app (local certificate if there is one, else ad-hoc)
+cd mac && ./signing-identity.sh create   # Once per Mac: keeps the Accessibility permission between builds
 cd android && ./build.sh      # Build android/build/crosspad-tablet.apk (Android SDK, no Gradle)
 ```
 

@@ -54,6 +54,9 @@ final class InputTap {
         didSet { keyboard = HIDKeyboard(mode: commandRole) }
     }
 
+    /// True while a Mac mouse button is down, so a window drag to the edge does not cross.
+    var buttonsHeld: Bool { !buttons.isEmpty }
+
     private static let escapeKeyCode: Int64 = 53
     private static let capsLockKeyCode: Int64 = 57
     private static let hidCapsLock: UInt8 = 0x39
@@ -105,6 +108,16 @@ final class InputTap {
             }
             delegate?.tapWasDisabledBySystem()
             return false
+        }
+        // Track Mac buttons even while local: crossing must see a drag in progress.
+        switch type {
+        case .leftMouseDown: buttons.insert(.left)
+        case .leftMouseUp: buttons.remove(.left)
+        case .rightMouseDown: buttons.insert(.right)
+        case .rightMouseUp: buttons.remove(.right)
+        case .otherMouseDown: buttons.insert(Self.otherButton(event.buttonNumber))
+        case .otherMouseUp: buttons.remove(Self.otherButton(event.buttonNumber))
+        default: break
         }
         guard forwarding else {
             if Self.isMotion(type) {

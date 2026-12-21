@@ -34,6 +34,8 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
     private static let touchpadID: UInt16 = 3
     private static let reappearTimeout = 5.0
     private static let greetingTimeout: TimeInterval = 3
+    /// Unplugging the cable must not stall stop(); a live tablet answers well under this.
+    private static let goodbyeTimeout: TimeInterval = 0.2
     private static let readSize = 16384
     /// When the helper is not listening on a tablet already in accessory mode (its app was
     /// restarted, or the Mac app was), a USB reset makes Android attach the accessory again and
@@ -42,6 +44,9 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
 
     let summary = "cable USB"
     let supportsTouchpad = true
+    /// USB product name from the tablet, read before accessory mode when possible.
+    private(set) var productName: String?
+    var deviceName: String? { productName }
 
     /// Every control transfer runs here, in order, so the event tap never waits on USB.
     private let queue = DispatchQueue(label: "app.crosspad.usb")
@@ -53,15 +58,18 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
 
     /// Blocking: finds the tablet, switches it to accessory mode, registers the HID devices and
     /// waits for the helper's greeting. Call off the main thread.
-    func start(onEvent: @escaping @Sendable (TabletEdgeEvent) -> Void,
+    func start(onEvent: @escaping @Sendable (HelperEvent) -> Void,
                onLost: @escaping @Sendable (String) -> Void) throws {
         var accessory = Self.findDevice { AndroidUSB.isAccessoryMode(vendor: $0, product: $1) }
         let wasAlreadyAccessory = accessory != 0
         if accessory == 0 {
             let normal = Self.findDevice { vendor, _ in AndroidUSB.isCandidate(vendor: vendor) }
             guard normal != 0 else { throw UsbAccessoryError.noTablet }
+            productName = Self.stringProperty(normal, "USB Product Name")
             try Self.switchToAccessoryMode(normal)
             accessory = try Self.waitForAccessoryMode()
+        } else {
+            productName = Self.stringProperty(accessory, "USB Product Name")
         }
         let device = try Self.open(accessory)
         self.device = device
@@ -75,15 +83,12 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
         guard let inPipe, let outPipe else { throw UsbAccessoryError.linkMissing }
 
         var decoder = EdgeEventDecoder()
-        let firstEvents: [TabletEdgeEvent]
+        let firstEvents: [HelperEvent]
         do {
             // The helper greets when it opens the accessory; ask again in case it opened it earlier.
             try outPipe.__sendIORequest(with: NSMutableData(bytes: [HelperCommand.hello.byte], length: 1),
                                         bytesTransferred: nil, completionTimeout: Self.greetingTimeout)
-            let greeting = NSMutableData(length: Self.readSize)!
-            var count = 0
-            try inPipe.__sendIORequest(with: greeting, bytesTransferred: &count, completionTimeout: Self.greetingTimeout)
-            firstEvents = try decoder.feed(Array(Data(bytes: greeting.bytes, count: count)))
+            firstEvents = try Self.readGreeting(from: inPipe, decoder: &decoder)
         } catch {
             if wasAlreadyAccessory, Self.resetThrottle.withLock({ $0.allow(at: Date().timeIntervalSince1970) }) {
                 Log.app.notice("Tablet app not listening; resetting USB so Android reopens it")
@@ -91,6 +96,7 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
             }
             throw UsbAccessoryError.helperNotAnswering
         }
+        // Deliver the greeting before the reader starts, so later availability cannot be overtaken.
         firstEvents.forEach(onEvent)
         let handshakeDecoder = decoder
         let reader = Thread { [weak self] in
@@ -114,6 +120,22 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
         reader.start()
     }
 
+    /// The greeting is `PNT1` plus one availability frame, and USB may split those bytes across reads.
+    private static func readGreeting(from inPipe: IOUSBHostPipe, decoder: inout EdgeEventDecoder) throws -> [HelperEvent] {
+        var events: [HelperEvent] = []
+        let deadline = Date().addingTimeInterval(greetingTimeout)
+        while !events.contains(where: { if case .availability = $0 { true } else { false } }) {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { throw UsbAccessoryError.helperNotAnswering }
+            let greeting = NSMutableData(length: readSize)!
+            var count = 0
+            try inPipe.__sendIORequest(with: greeting, bytesTransferred: &count, completionTimeout: remaining)
+            guard count > 0 else { throw UsbAccessoryError.helperNotAnswering }
+            events += try decoder.feed(Array(Data(bytes: greeting.bytes, count: count)))
+        }
+        return events
+    }
+
     func sendMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons) {
         let reports = HIDMouse.reports(dx: dx, dy: dy, wheel: wheel, pan: pan, buttons: buttons)
         queue.async { [weak self] in
@@ -124,9 +146,10 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
         }
     }
 
-    func parkPointerAtLeftEdge() {
-        sendMouse(dx: -4000, dy: 0, wheel: 0, pan: 0, buttons: [])
-        sendMouse(dx: 6, dy: 0, wheel: 0, pan: 0, buttons: [])
+    func parkPointer(at returnEdge: TabletSide) {
+        for move in PointerParking.moves(onto: returnEdge) {
+            sendMouse(dx: move.dx, dy: move.dy, wheel: 0, pan: 0, buttons: [])
+        }
     }
 
     func sendKeyboard(_ report: [UInt8]) {
@@ -153,6 +176,12 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
 
     func stop() {
         queue.sync {
+            // Releases queued by endRemote run first on this serial queue. Goodbye then tells the
+            // tablet the Mac left; the accessory stays open, so without it the tile would stay Connected.
+            if let outPipe {
+                try? outPipe.__sendIORequest(with: NSMutableData(bytes: [HelperCommand.goodbye.byte], length: 1),
+                                             bytesTransferred: nil, completionTimeout: Self.goodbyeTimeout)
+            }
             if let device {
                 _ = try? Self.control(device, .unregisterHID(id: Self.mouseID))
                 _ = try? Self.control(device, .unregisterHID(id: Self.keyboardID))
@@ -269,6 +298,13 @@ final class UsbAccessoryConnection: TabletConnection, @unchecked Sendable {
 
     private static func property(_ service: io_service_t, _ key: String) -> Int? {
         IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int
+    }
+
+    private static func stringProperty(_ service: io_service_t, _ key: String) -> String? {
+        let value = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? String
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func registryID(of service: io_service_t) -> UInt64 {

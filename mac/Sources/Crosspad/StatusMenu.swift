@@ -4,23 +4,32 @@ import CrosspadCore
 /// Menu bar icon: shows what Crosspad is doing, the tablet settings and the way to quit.
 @MainActor
 final class StatusMenu: NSObject {
+    var onSharingChange: ((Bool) -> Void)?
+    var onArrange: (() -> Void)?
     var onSpeedChange: ((PointerSpeed) -> Void)?
     var onCommandRoleChange: ((CommandRole) -> Void)?
     var onSmoothnessChange: ((WifiSmoothness) -> Void)?
 
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let stateItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let shareItem = NSMenuItem(
+        title: "Compartir mouse y teclado con la tablet", action: #selector(toggleSharing(_:)), keyEquivalent: "")
     private var speedItems: [PointerSpeed: NSMenuItem] = [:]
     private var roleItems: [CommandRole: NSMenuItem] = [:]
     private var smoothnessItems: [WifiSmoothness: NSMenuItem] = [:]
 
-    init(speed: PointerSpeed, commandRole: CommandRole, smoothness: WifiSmoothness) {
+    init(speed: PointerSpeed, commandRole: CommandRole, smoothness: WifiSmoothness, enabled: Bool) {
         super.init()
-        item.button?.image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "Crosspad")
+        item.button?.image = MenuBarIcon.image()
         let menu = NSMenu()
         stateItem.isEnabled = false
         menu.addItem(stateItem)
+        shareItem.target = self
+        menu.addItem(shareItem)
         menu.addItem(.separator())
+        let arrangeItem = NSMenuItem(title: "Ordenar equipos…", action: #selector(openArrange(_:)), keyEquivalent: "")
+        arrangeItem.target = self
+        menu.addItem(arrangeItem)
         menu.addItem(submenu(title: "Velocidad del cursor en la tablet", items: PointerSpeed.allCases.map { speed in
             let entry = NSMenuItem(title: Self.title(for: speed), action: #selector(chooseSpeed(_:)), keyEquivalent: "")
             entry.representedObject = speed.rawValue
@@ -44,6 +53,7 @@ final class StatusMenu: NSObject {
         menu.addItem(NSMenuItem(
             title: "Salir de Crosspad", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
+        setSharingEnabled(enabled)
         mark(speed: speed)
         mark(role: commandRole)
         mark(smoothness: smoothness)
@@ -52,6 +62,21 @@ final class StatusMenu: NSObject {
     func show(_ text: String) {
         stateItem.title = text
         item.button?.toolTip = text
+    }
+
+    func setSharingEnabled(_ enabled: Bool) {
+        shareItem.state = enabled ? .on : .off
+        item.button?.appearsDisabled = !enabled
+    }
+
+    @objc private func toggleSharing(_ sender: NSMenuItem) {
+        let enabled = sender.state != .on
+        setSharingEnabled(enabled)
+        onSharingChange?(enabled)
+    }
+
+    @objc private func openArrange(_ sender: NSMenuItem) {
+        onArrange?()
     }
 
     @objc private func chooseSpeed(_ sender: NSMenuItem) {

@@ -1,0 +1,3 @@
+// Shared by the Mac app and the Control Center extension. build-app.sh reads these values.
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1

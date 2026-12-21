@@ -39,11 +39,38 @@ public final class EdgeService extends AccessibilityService {
 
     private EdgeLink link;
     private EdgeLineView line;
+    private WindowManager.LayoutParams lineParams;
     private DockStripView dockStrip;
+
+    static boolean isRunning() {
+        return running != null;
+    }
+
+    static boolean isAdbMacConnected() {
+        EdgeService service = running;
+        return service != null && service.link != null && service.link.isConnected();
+    }
+
+    static void sendOnAdbLink(byte[] frame) {
+        EdgeService service = running;
+        if (service != null && service.link != null) {
+            service.link.send(frame);
+        }
+    }
+
+    /** Moves the return strip on the main thread; a no-op when the service is down or already there. */
+    static void placeReturnStrip() {
+        EdgeService service = running;
+        if (service != null) {
+            service.mainHandler.post(service::moveReturnStripIfNeeded);
+        }
+    }
 
     @Override
     protected void onServiceConnected() {
-        link = new EdgeLink(command -> mainHandler.post(() -> onCommand(command)));
+        // USB commands and the tile can arrive while the overlays are still being attached.
+        running = this;
+        link = new EdgeLink(this, command -> mainHandler.post(() -> onCommand(command)));
         try {
             link.start();
         } catch (IOException e) {
@@ -53,12 +80,13 @@ public final class EdgeService extends AccessibilityService {
         }
         WindowManager windowManager = getSystemService(WindowManager.class);
         line = new EdgeLineView(this, (type, yFraction) -> sendToMac(EdgeEvents.encode(type, yFraction)));
-        windowManager.addView(line, stripLayout(1, WindowManager.LayoutParams.MATCH_PARENT,
-                Gravity.LEFT | Gravity.TOP, "CrosspadEdge"));
+        lineParams = stripLayout(1, WindowManager.LayoutParams.MATCH_PARENT,
+                ReturnEdge.gravity(this), "CrosspadEdge");
+        windowManager.addView(line, lineParams);
         dockStrip = new DockStripView(this, this::showDock);
         windowManager.addView(dockStrip, stripLayout(WindowManager.LayoutParams.MATCH_PARENT, 1,
                 Gravity.LEFT | Gravity.BOTTOM, "CrosspadDock"));
-        running = this;
+        CrosspadTileService.refresh(this);
         Log.i(TAG, "Edge strip ready");
     }
 
@@ -98,6 +126,7 @@ public final class EdgeService extends AccessibilityService {
         if (link != null) {
             link.stop();
         }
+        CrosspadTileService.refresh(this);
         super.onDestroy();
     }
 
@@ -115,10 +144,29 @@ public final class EdgeService extends AccessibilityService {
                     Log.w(TAG, "The system refused to show recent apps");
                 }
                 break;
+            case EdgeEvents.COMMAND_STRIP_LEFT:
+            case EdgeEvents.COMMAND_STRIP_RIGHT:
+                ReturnEdge.applyCommand(this, command);
+                break;
+            case EdgeEvents.COMMAND_GOODBYE:
+                // USB goodbye is handled on the accessory link; ignore a stray copy here.
+                break;
             default:
                 Log.w(TAG, "Unknown command from the Mac: " + command);
                 break;
         }
+    }
+
+    private void moveReturnStripIfNeeded() {
+        if (line == null || lineParams == null || !line.isAttachedToWindow()) {
+            return;
+        }
+        int gravity = ReturnEdge.gravity(this);
+        if (lineParams.gravity == gravity) {
+            return;
+        }
+        lineParams.gravity = gravity;
+        getSystemService(WindowManager.class).updateViewLayout(line, lineParams);
     }
 
     /** Next app: swipe right to left along the handle; previous app: left to right. */

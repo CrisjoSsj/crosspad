@@ -22,7 +22,7 @@ final class EdgeLinkClient: @unchecked Sendable {
     }
 
     /// Blocking: connects and checks the helper's magic. Call off the main thread.
-    func start(onEvent: @escaping @Sendable (TabletEdgeEvent) -> Void,
+    func start(onEvent: @escaping @Sendable (HelperEvent) -> Void,
                onLost: @escaping @Sendable (String) -> Void) throws {
         let port = try adb.forwardToAbstractSocket(Self.socketName)
         self.port = port
@@ -30,7 +30,7 @@ final class EdgeLinkClient: @unchecked Sendable {
         socket.setReadTimeout(2)
         var decoder = EdgeEventDecoder()
         // When the helper is not running, adb closes the connection at once and no magic arrives.
-        guard let first = socket.read(maximum: 64), let firstEvents = try? decoder.feed(first) else {
+        guard let firstEvents = try? Self.readGreeting(from: socket, decoder: &decoder) else {
             socket.close()
             adb.removeForward(port: port)
             self.port = nil
@@ -38,6 +38,7 @@ final class EdgeLinkClient: @unchecked Sendable {
         }
         socket.setReadTimeout(nil)
         self.socket = socket
+        // Deliver the greeting before the reader starts, so later availability cannot be overtaken.
         firstEvents.forEach(onEvent)
         let handshakeDecoder = decoder
         let reader = Thread {
@@ -56,6 +57,16 @@ final class EdgeLinkClient: @unchecked Sendable {
         }
         reader.name = "crosspad-edge-reader"
         reader.start()
+    }
+
+    /// The greeting is `PNT1` plus one availability frame, and a read may return only part of it.
+    private static func readGreeting(from socket: TCPSocket, decoder: inout EdgeEventDecoder) throws -> [HelperEvent] {
+        var events: [HelperEvent] = []
+        while !events.contains(where: { if case .availability = $0 { true } else { false } }) {
+            guard let bytes = socket.read(maximum: 64) else { throw EdgeLinkError.helperNotRunning }
+            events += try decoder.feed(bytes)
+        }
+        return events
     }
 
     func send(_ command: HelperCommand) {

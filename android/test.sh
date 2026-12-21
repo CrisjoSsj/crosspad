@@ -10,9 +10,12 @@ mkdir -p "$OUT"
 sources=(
   "$HERE/src/app/crosspad/tablet/Playout.java"
   "$HERE/src/app/crosspad/tablet/InputFrames.java"
+  "$HERE/src/app/crosspad/tablet/EdgeEvents.java"
   "$HERE/test/app/crosspad/tablet/PlayoutTest.java"
   "$HERE/test/app/crosspad/tablet/InputFramesTest.java"
+  "$HERE/test/app/crosspad/tablet/EdgeEventsTest.java"
 )
 javac --release 17 -encoding UTF-8 -d "$OUT" "${sources[@]}"
 java -cp "$OUT" app.crosspad.tablet.PlayoutTest
 java -cp "$OUT" app.crosspad.tablet.InputFramesTest
+java -cp "$OUT" app.crosspad.tablet.EdgeEventsTest

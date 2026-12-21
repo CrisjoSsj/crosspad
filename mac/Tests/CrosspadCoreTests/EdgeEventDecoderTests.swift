@@ -7,7 +7,11 @@ struct EdgeEventDecoderTests {
     func decodesFrames() throws {
         var decoder = EdgeEventDecoder()
         let events = try decoder.feed(Array("PNT1".utf8) + [1, 0xFF, 0xFF, 2, 0x00, 0x00, 3, 0x80, 0x00])
-        #expect(events == [.enter(y: 1.0), .move(y: 0.0), .exit(y: 32768.0 / 65535.0)])
+        #expect(events == [
+            .edge(.enter(y: 1.0)),
+            .edge(.move(y: 0.0)),
+            .edge(.exit(y: 32768.0 / 65535.0)),
+        ])
     }
 
     @Test("Magic and frames split across reads are reassembled")
@@ -15,7 +19,7 @@ struct EdgeEventDecoderTests {
         var decoder = EdgeEventDecoder()
         #expect(try decoder.feed(Array("PN".utf8)).isEmpty)
         #expect(try decoder.feed(Array("T1".utf8) + [1, 0x00]).isEmpty)
-        #expect(try decoder.feed([0x00]) == [.enter(y: 0.0)])
+        #expect(try decoder.feed([0x00]) == [.edge(.enter(y: 0.0))])
     }
 
     @Test("A peer that does not start with the magic is rejected")
@@ -31,6 +35,49 @@ struct EdgeEventDecoderTests {
         var decoder = EdgeEventDecoder()
         #expect(throws: EdgeEventDecoder.DecodeError.unknownType(9)) {
             try decoder.feed(Array("PNT1".utf8) + [9, 0, 0])
+        }
+    }
+
+    @Test("The greeting is magic followed by an availability frame")
+    func decodesGreetingAvailability() throws {
+        var decoder = EdgeEventDecoder()
+        #expect(try decoder.feed(Array("PNT1".utf8) + [4, 0, 1]) == [.availability(true)])
+        #expect(try decoder.feed([4, 0, 0]) == [.availability(false)])
+    }
+
+    @Test("An availability value other than 0 or 1 is a decode error")
+    func rejectsBadAvailability() {
+        var decoder = EdgeEventDecoder()
+        #expect(throws: EdgeEventDecoder.DecodeError.badAvailability(2)) {
+            try decoder.feed(Array("PNT1".utf8) + [4, 0, 2])
+        }
+    }
+
+    @Test("A repeated greeting at a frame boundary is accepted")
+    func acceptsRepeatedGreeting() throws {
+        var decoder = EdgeEventDecoder()
+        let first = Array("PNT1".utf8) + [4, 0, 1, 1, 0x00, 0x00]
+        let second = Array("PNT1".utf8) + [4, 0, 0, 3, 0x80, 0x00]
+        #expect(try decoder.feed(first) == [.availability(true), .edge(.enter(y: 0.0))])
+        #expect(try decoder.feed(second) == [.availability(false), .edge(.exit(y: 32768.0 / 65535.0))])
+    }
+
+    @Test("A greeting split at every byte still decodes")
+    func greetingSplitAtEveryByte() throws {
+        var decoder = EdgeEventDecoder()
+        let bytes = Array("PNT1".utf8) + [4, 0, 1] + Array("PNT1".utf8) + [4, 0, 0]
+        var events: [HelperEvent] = []
+        for byte in bytes {
+            events += try decoder.feed([byte])
+        }
+        #expect(events == [.availability(true), .availability(false)])
+    }
+
+    @Test("A repeated magic that is not PNT1 is rejected")
+    func rejectsBadRepeatedMagic() {
+        var decoder = EdgeEventDecoder()
+        #expect(throws: EdgeEventDecoder.DecodeError.badMagic) {
+            try decoder.feed(Array("PNT1".utf8) + [4, 0, 1] + Array("PNTX".utf8))
         }
     }
 }

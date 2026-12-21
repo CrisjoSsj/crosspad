@@ -1,11 +1,15 @@
 /// Where the shared mouse and keyboard currently act.
 ///
-/// End states: `.local` (Mac has the cursor) and `.offline` (a link is down; Mac has the cursor).
-/// `.remote` always has a way out: the strip on the tablet, the arm timeout, the emergency
-/// shortcut or a lost link all return the cursor to the Mac.
+/// End states: `.local` (Mac has the cursor), `.offline` (a link is down; Mac has the cursor),
+/// `.paused` (linked, but the tablet switched sharing off) and `.off` (the person switched
+/// sharing off on the Mac). `.remote` always has a way out: the strip on the tablet, the arm
+/// timeout, the emergency shortcut, a lost link, turning sharing off, or the tablet pausing.
 public enum BridgeState: Equatable, Sendable {
+    case off
     case offline
     case local
+    /// Linked, but the person switched Crosspad off in the tablet's quick settings.
+    case paused
     /// `armed` becomes true once the parked tablet pointer has left the edge strip,
     /// so the pointer passing through the strip while parking does not bounce it back.
     case remote(armed: Bool)
@@ -16,6 +20,9 @@ public enum BridgeInput: Equatable, Sendable {
     case linkLost
     case macPointerPushedEdge(y: Double)
     case tabletEdge(TabletEdgeEvent)
+    case tabletAvailability(Bool)
+    case turnedOff
+    case turnedOn
     case armTimeout
     case emergencyRelease
 }
@@ -29,22 +36,44 @@ public enum BridgeAction: Equatable, Sendable {
     case releaseMac(y: Double)
     /// Stop forwarding and show the Mac cursor where it was captured.
     case releaseMacInPlace
+    /// Open the USB or adb link to the tablet.
+    case startLink
+    /// Drop the link and do not reconnect until sharing is turned on again.
+    case stopLink
 }
 
 public struct Bridge: Sendable {
-    public private(set) var state: BridgeState = .offline
+    public private(set) var state: BridgeState
+    /// Last availability the tablet reported. The greeting arrives before `linksUp`, so this
+    /// is remembered while offline and applied when the link comes up.
+    private var tabletAvailable = true
 
-    public init() {}
+    public init(enabled: Bool = true) {
+        state = enabled ? .offline : .off
+    }
 
     public mutating func handle(_ input: BridgeInput) -> [BridgeAction] {
+        if case .turnedOff = input {
+            return turnOff()
+        }
+        if state == .off {
+            guard case .turnedOn = input else { return [] }
+            state = .offline
+            return [.startLink]
+        }
         switch (state, input) {
+        case (.offline, .tabletAvailability(let available)):
+            tabletAvailable = available
+            return []
         case (.offline, .linksUp):
-            state = .local
+            state = tabletAvailable ? .local : .paused
             return []
         case (.remote, .linkLost):
+            tabletAvailable = true
             state = .offline
             return [.releaseMacInPlace]
         case (_, .linkLost):
+            tabletAvailable = true
             state = .offline
             return []
         case (.local, .macPointerPushedEdge(let y)):
@@ -62,8 +91,30 @@ public struct Bridge: Sendable {
         case (.remote, .emergencyRelease):
             state = .local
             return [.releaseMacInPlace]
+        case (.local, .tabletAvailability(false)):
+            state = .paused
+            return []
+        case (.remote, .tabletAvailability(false)):
+            state = .paused
+            return [.releaseMacInPlace]
+        case (.paused, .tabletAvailability(true)):
+            state = .local
+            return []
         default:
             return []
         }
+    }
+
+    /// Sharing off on the Mac: give the cursor back if the tablet had it, then drop the link.
+    private mutating func turnOff() -> [BridgeAction] {
+        guard state != .off else { return [] }
+        var actions: [BridgeAction] = []
+        if case .remote = state {
+            actions.append(.releaseMacInPlace)
+        }
+        actions.append(.stopLink)
+        tabletAvailable = true
+        state = .off
+        return actions
     }
 }

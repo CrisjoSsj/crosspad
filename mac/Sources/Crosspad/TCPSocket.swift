@@ -17,7 +17,11 @@ final class TCPSocket: @unchecked Sendable {
     private let fd: Int32
     private let writeQueue = DispatchQueue(label: "app.crosspad.socket.write")
     private let lock = NSLock()
+    /// New writes are refused once close starts; writes already queued still run.
+    private var acceptingWrites = true
     private var closed = false
+    /// Releases are tiny; if the peer stopped reading, waiting longer would freeze quit.
+    private static let drainTimeout: DispatchTimeInterval = .milliseconds(300)
 
     init(localPort port: UInt16) throws {
         fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -68,7 +72,16 @@ final class TCPSocket: @unchecked Sendable {
     }
 
     func send(_ bytes: [UInt8]) {
+        lock.lock()
+        guard acceptingWrites else {
+            lock.unlock()
+            return
+        }
         writeQueue.async { [self] in
+            lock.lock()
+            let alreadyClosed = closed
+            lock.unlock()
+            guard !alreadyClosed else { return }
             var offset = 0
             while offset < bytes.count {
                 let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + offset, bytes.count - offset) }
@@ -77,14 +90,31 @@ final class TCPSocket: @unchecked Sendable {
                 offset += written
             }
         }
+        lock.unlock()
     }
 
     func close() {
         lock.lock()
-        defer { lock.unlock() }
-        guard !closed else { return }
+        guard acceptingWrites else {
+            lock.unlock()
+            return
+        }
+        acceptingWrites = false
+        lock.unlock()
+
+        // Drain writes already queued (button, key and touchpad releases) before dropping the socket.
+        let drained = DispatchSemaphore(value: 0)
+        writeQueue.async { drained.signal() }
+        if drained.wait(timeout: .now() + Self.drainTimeout) == .timedOut {
+            // A blocked write ends when the socket is shut down; then the drain marker can run.
+            shutdown(fd, SHUT_RDWR)
+            drained.wait()
+        } else {
+            shutdown(fd, SHUT_RDWR)
+        }
+        lock.lock()
         closed = true
-        shutdown(fd, SHUT_RDWR)
+        lock.unlock()
         Darwin.close(fd)
     }
 }

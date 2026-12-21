@@ -45,16 +45,25 @@ public enum HelperCommand: Equatable, Sendable {
     /// Asks the helper to send its "PNT1" greeting again, e.g. when the Mac app restarts while the
     /// USB accessory link stays open.
     case hello
+    /// Tells the helper the Mac is closing the USB data link; the accessory itself stays open.
+    case goodbye
     case switchApp(AppSwitchDirection)
     /// Show or hide all apps (Android recents).
     case toggleRecents
+    /// Put the return strip on the tablet's left edge (tablet sits to the right of the Mac).
+    case returnStripOnLeft
+    /// Put the return strip on the tablet's right edge (tablet sits to the left of the Mac).
+    case returnStripOnRight
 
     public var byte: UInt8 {
         switch self {
         case .hello: 0x01
+        case .goodbye: 0x02
         case .switchApp(.next): 0x21
         case .switchApp(.previous): 0x22
         case .toggleRecents: 0x23
+        case .returnStripOnLeft: 0x31
+        case .returnStripOnRight: 0x32
         }
     }
 }

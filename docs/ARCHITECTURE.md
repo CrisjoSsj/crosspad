@@ -6,12 +6,16 @@ Crosspad has two parts: a macOS menu bar app (`mac/`) and a small Android helper
 
 `mac/Sources/CrosspadCore/Bridge.swift` is pure and fully tested.
 
-| State                  | Meaning                                                                 | Ways out                                                                                                    |
-| ---------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `offline`              | No link to the tablet. The Mac has the cursor.                          | Links up → `local`                                                                                          |
-| `local`                | The Mac has the cursor.                                                 | Pointer pushed against the right edge → `remote(armed: false)`                                              |
-| `remote(armed: false)` | The tablet has the input; its pointer is being parked on its left edge. | Pointer leaves the edge strip → `armed`; no exit within 1.5 s, emergency shortcut or lost link → Mac        |
-| `remote(armed: true)`  | The tablet has the input.                                               | Pointer touches the tablet's left strip → `local` at the same height; emergency shortcut or lost link → Mac |
+| State                  | Meaning                                                                           | Ways out                                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `offline`              | No link to the tablet. The Mac has the cursor.                                    | Links up → `local`, or `paused` when the tablet is switched off                                      |
+| `local`                | The Mac has the cursor.                                                           | Pointer pushed against the tablet's side → `remote(armed: false)`                                    |
+| `remote(armed: false)` | The tablet has the input; its pointer is being parked on the edge facing the Mac. | Pointer leaves the edge strip → `armed`; no exit within 1.5 s, emergency shortcut or lost link → Mac |
+| `remote(armed: true)`  | The tablet has the input.                                                         | Pointer touches the return strip → `local` at the same height; emergency shortcut or lost link → Mac |
+| `paused`               | Linked, but the person switched Crosspad off in the tablet's quick settings.      | Switched on again → `local`; lost link → `offline`                                                   |
+| `off`                  | The person switched sharing off in the Mac menu. No link, no retries.             | Switched on → `offline`, which connects                                                              |
+
+Switching off on either side while the tablet has the input returns the cursor to the Mac first. Switching off on the Mac works from any state.
 
 Every remote state has a way back to the Mac. If the event tap is disabled by macOS while remote, the cursor is released too.
 
@@ -46,8 +50,22 @@ If the tablet is already in accessory mode but the helper does not answer (its a
 
 The same bytes on both transports (`EdgeEvents.java`, `EdgeEventDecoder.swift`):
 
-- Tablet → Mac: the magic `PNT1`, then 3-byte frames: type (1 enter, 2 move, 3 exit the edge strip) and the pointer height as a big-endian `u16` fraction of the screen.
-- Mac → tablet: one-byte commands (`HelperCommand`): `0x01` hello (send `PNT1` again), `0x21`/`0x22` next/previous app, `0x23` toggle recent apps.
+- Tablet → Mac: the greeting is the magic `PNT1` and one availability frame; it may be repeated between frames. Every frame has 3 bytes: a type and a big-endian `u16`. Types 1 enter, 2 move and 3 exit the edge strip carry the pointer height as a fraction of the screen. Type 4 is availability: 1 accepts the cursor, 0 switched off in quick settings.
+- Mac → tablet: one-byte commands (`HelperCommand`): `0x01` hello (greet again), `0x02` goodbye (USB only: the Mac stopped using the link, although the accessory stays open), `0x21`/`0x22` next/previous app, `0x23` toggle recent apps, `0x31`/`0x32` put the return strip on the left/right edge.
+
+The Mac app and the helper must be updated together: the Mac waits for the availability frame.
+
+## Control Center switch
+
+`mac/Controls/` is a WidgetKit extension with one toggle (macOS 26 or later). It is sandboxed and shares no app group, so that it needs no Apple developer account. It talks to the app with Darwin notifications (`SharingSignal`): the app publishes on or off, and the extension asks for one or the other and waits for the app to confirm. Any local process can post those names; all it can do is switch sharing on or off.
+
+macOS may not list a new control until the widget gallery has been opened once.
+
+## Where each device sits
+
+Neither USB nor Wi-Fi says where a device is, so the person places it in the _Ordenar equipos_ window, beside the Mac's displays. `DeviceArrangement` keeps a side and a height for each device, in Mac display coordinates, and says which device is reached when the pointer leaves a display: only one that is drawn beside that display (sharing at least a quarter of the shorter height), so a device placed between two displays is reached from both. With several, the one at that height or the nearest wins. An unplugged display does not change the stored place.
+
+`MacEdge` finds the push: any display edge counts where no other display continues, and the cursor returns to the display it left. `MacCrossing` joins both, and refuses to cross while a mouse button is held, because the Mac would never see it released. The helper puts its return strip on the edge that faces the Mac.
 
 ## Input translation
 

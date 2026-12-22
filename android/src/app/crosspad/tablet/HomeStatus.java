@@ -12,14 +12,14 @@ final class HomeStatus {
     }
 
     /** Without the service the cursor cannot come back, so that matters more than the link. */
-    static int stateLine(boolean switchedOn, boolean serviceRunning, boolean usbConnected, boolean adbConnected) {
+    static int stateLine(boolean switchedOn, boolean serviceRunning, boolean usbConnected, boolean wifiConnected) {
         if (!switchedOn) {
             return OFF;
         }
         if (!serviceRunning) {
             return NEEDS_ACCESSIBILITY;
         }
-        return LinkStatus.of(usbConnected, adbConnected);
+        return LinkStatus.of(usbConnected, wifiConnected);
     }
 
     static int showAutostart(boolean hyperOsScreenExists) {

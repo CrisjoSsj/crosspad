@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Crosspad</string>
     <string name="service_label">Crosspad: return the cursor to the Mac</string>
-    <string name="service_description">Detects when the mouse pointer reaches the edge of the screen next to the Mac and tells your Mac, so the cursor goes back to it. When the pointer rests on the bottom edge, it swipes up to show the dock. It does not read or store screen content.</string>
+    <string name="service_description">Detects when the mouse pointer reaches the edge of the screen next to the Mac and tells your Mac, so the cursor goes back to it. When the pointer rests on the bottom edge, it swipes up to show the dock. Over Wi-Fi, Crosspad can type in the focused field and does not read it. It does not read or store screen content.</string>
     <string name="tile_connected">Connected to the Mac</string>
     <string name="tile_waiting">Waiting for the Mac</string>
     <string name="tile_off">Off</string>

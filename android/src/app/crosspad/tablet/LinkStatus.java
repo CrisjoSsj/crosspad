@@ -9,11 +9,11 @@ final class LinkStatus {
     private LinkStatus() {
     }
 
-    static int of(boolean usbConnected, boolean adbConnected) {
+    static int of(boolean usbConnected, boolean wifiConnected) {
         if (usbConnected) {
             return CABLE;
         }
-        if (adbConnected) {
+        if (wifiConnected) {
             return WIFI;
         }
         return WAITING;

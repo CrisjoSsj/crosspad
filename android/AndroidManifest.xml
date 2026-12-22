@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Satisfies the connectedDevice prerequisite on Wi-Fi, when no USB accessory is attached. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Optional: without it the foreground service still runs; the notification may stay hidden. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Opens the system prompt that lifts battery restrictions; the list screen is the fallback. -->

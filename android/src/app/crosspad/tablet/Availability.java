@@ -45,7 +45,7 @@ final class Availability {
     static void publish(Context context) {
         byte[] frame = EdgeEvents.encodeAvailability(currentValue(context));
         AccessoryLink.send(frame);
-        EdgeService.sendOnAdbLink(frame);
+        EdgeService.sendOnWifiLink(frame);
     }
 
     private static SharedPreferences prefs(Context context) {

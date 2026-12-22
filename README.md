@@ -33,7 +33,7 @@
 | leap-scrcpy (Deskflow client) | ✅ | ⚠️ early, mouse only | ❌ needs adb | ❌ | ❌ |
 | scrcpy `--otg` | ❌ click a window | ✅ | ✅ | ❌ | ❌ |
 | Tablet screen extension apps | ✅ (Mac screen on the tablet) | ⚠️ vendor-specific | ✅ | ✅ | — |
-| **Crosspad** | ✅ | ✅ | ✅ over USB | ✅ virtual touchpad | ✅ |
+| **Crosspad** | ✅ | ✅ | ✅ | ✅ virtual touchpad | ✅ |
 
 Crosspad stands on ideas from several of them: Universal Control's push-through-the-edge feel, InputShare's edge strip that reports the tablet pointer, scrcpy's HID devices, and Deskflow's way of hiding the Mac cursor. What it adds is doing it from a Mac, over USB with no developer options, with a virtual touchpad for scrolling and with Mac shortcuts translated for Android.
 
@@ -54,7 +54,8 @@ flowchart LR
 
 - **Mac app** (`mac/`, Swift): watches the edge next to the tablet, freezes and hides the Mac cursor while the tablet has it, and forwards input. It talks to the tablet with Apple's `IOUSBHost` framework only.
 - **Tablet helper** (`android/`, Java, ~20 KB): a 1-pixel strip on the edge next to the Mac tells it when the pointer returns; it also performs gestures (dock, recent apps, app switching) through an accessibility service. It reads no screen content.
-- **Optional Wi-Fi mode** for developers, after connecting once by cable so that the Mac can recognise your tablet: over `adb` wireless debugging with [scrcpy](https://github.com/Genymobile/scrcpy)'s server, with a jitter buffer and keep-alive heartbeats.
+- **Wi-Fi** with no developer options: after connecting once by cable, so that each side can recognise the other, the helper app accepts your Mac over an encrypted connection on the local network. Android gives an app no real mouse, so the helper draws the pointer and turns what it receives into touches and text; see the [limitations](#limitations-honest-list).
+- **Developer Wi-Fi mode**: if wireless debugging is already on and connected, Crosspad uses it instead, with [scrcpy](https://github.com/Genymobile/scrcpy)'s server, because it provides a real mouse and keyboard.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the protocols and design decisions.
 
@@ -62,7 +63,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the protocols and design de
 
 - A Mac with macOS 15 or later.
 - An Android tablet (or phone) with Android 11+ that supports AOA v2 (almost all do).
-- A USB cable between them.
+- A USB cable between them. For Wi-Fi it is needed only the first time, and typing over Wi-Fi needs Android 13+.
 
 ## Install (from source)
 
@@ -80,7 +81,7 @@ Copy `crosspad-tablet.apk` to the tablet and install it, or use `adb install`.
 
 ## First run
 
-1. **On the tablet:** open _Settings → Accessibility → Crosspad_ and turn it on (it only places the edge strips and performs gestures).
+1. **On the tablet:** open _Settings → Accessibility → Crosspad_ and turn it on (it places the edge strips, performs gestures and, over Wi-Fi, draws the pointer and types in the focused field; it does not read the screen or the field).
 2. **On the Mac:** open `Crosspad.app`. Allow it in _System Settings → Privacy & Security → Accessibility_. It lives in the menu bar.
 3. **Connect the cable.** The tablet asks _"Open Crosspad to use Crosspad for Mac?"_: tick _Always_ and accept.
 4. In the menu bar, open _Ordenar equipos…_ and drag the tablet to the side where you have it. It starts on the right.
@@ -90,7 +91,7 @@ Open the Crosspad app on the tablet to see the connection and what is still miss
 
 To switch Crosspad from the tablet, edit its quick settings and add the _Crosspad_ tile. To switch it from the Mac's Control Center, choose _Edit Controls_ and add _Crosspad_; if it is not listed, right-click the desktop, open _Edit Widgets_ once and try again.
 
-From then on: plug the cable in and it works.
+From then on, plug the cable in and it works. Without the cable, keep Crosspad switched on in the tablet and both devices on the same Wi-Fi network: the Mac finds it by itself.
 
 ## Shortcuts on the tablet (Mac mode)
 
@@ -110,7 +111,8 @@ The menu bar icon also chooses the connection (automatic, cable only or Wi‑Fi 
 ## Limitations (honest list)
 
 - **USB mode types physical keys**, so the tablet's keyboard layout applies; choose the layout that matches your Mac keyboard in Android's _Physical keyboard_ settings. Typing with the Mac's own layout over USB is on the roadmap.
-- **Clipboard sharing** currently works only in the Wi-Fi/adb mode.
+- **Over Wi-Fi without developer options** there are no hover effects, a right click is a long press, and most keys do nothing outside a text field. The cable has none of these limits.
+- **Clipboard sharing**: from the Mac to the tablet over Wi-Fi; in both directions only in the developer Wi-Fi mode; not over USB yet.
 - **The tablet sits to the left or right** of the Mac; above and below are not supported yet.
 - **Update both apps together**: this version of the Mac app does not work with an older tablet helper.
 - With **USB debugging on and an `adb` server running**, `adb` takes the USB connection and Crosspad falls back to its adb mode.
@@ -140,7 +142,7 @@ Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Co
 
 ## Acknowledgements
 
-- [scrcpy](https://github.com/Genymobile/scrcpy) (Apache-2.0) for the HID descriptors and the control protocol used by the Wi-Fi mode.
+- [scrcpy](https://github.com/Genymobile/scrcpy) (Apache-2.0) for the HID descriptors and the control protocol used by the developer Wi-Fi mode.
 - [InputShare](https://github.com/InputShare/InputShare) for the idea of an edge strip that reports the pointer.
 - [Deskflow](https://github.com/deskflow/deskflow) for documenting how to hide the cursor from a background app on macOS.
 

@@ -26,7 +26,7 @@ Every remote state has a way back to the Mac. If the event tap is disabled by ma
 
 ## Transports
 
-`mac/Sources/Crosspad/TabletConnection.swift` abstracts the two ways to reach the tablet. Crosspad tries USB first and falls back to adb only when no tablet is on USB or adb holds it.
+`mac/Sources/Crosspad/TabletConnection.swift` abstracts the ways to reach the tablet: the USB accessory, the helper's own Wi-Fi link and adb.
 
 ### USB accessory (default, no developer options)
 
@@ -96,9 +96,11 @@ The Mac app and the helper must be updated together: the Mac waits for the avail
 
 ## Choosing the link
 
-`TabletLinkChooser` picks one link from the menu mode: automatic (cable first), cable only or Wi-Fi only. The USB accessory is tried before adb is even run, because starting adb's server takes the cable when USB debugging is on. Wi-Fi goes through adb's encrypted wireless debugging; `adb tcpip` is never used, since it would send everything typed in the clear.
+`TabletLinkChooser` picks one link from the menu mode: automatic (cable first), cable only or Wi-Fi only. The USB accessory is tried before adb is even run, because starting adb's server takes the cable when USB debugging is on. Over Wi-Fi, a wireless debugging session that is already connected is used first, because it gives a real mouse; otherwise the helper's own link, and only then a known wireless debugging address. A Mac without adb installed just skips the adb steps. `adb tcpip` is never used, since it would send everything typed in the clear.
 
 ## Trusting the tablet over Wi-Fi
+
+The helper's own link proves both sides with the same key, as described above. This section is about adb.
 
 adb lets the tablet check the Mac, but not the other way round, and anybody on the network can announce the tablet's name. So the Mac gives the tablet a random 32-byte key over the cable, once, and over Wi-Fi asks it to prove that it has it before starting anything else: `HMAC-SHA256(key, "crosspad-tablet-auth-v1" || nonce)` with a new nonce each time (`TabletAuth`). Without the right proof the Mac does not use that tablet. The Mac keeps the key in the login keychain and the tablet in the Android Keystore. The cable itself is trusted.
 

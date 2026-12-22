@@ -98,6 +98,14 @@ final class GestureQueue {
         return fingerDown;
     }
 
+    float lastX() {
+        return lastX;
+    }
+
+    float lastY() {
+        return lastY;
+    }
+
     private void enqueue(GestureMachine.Action action) {
         if (action.kind == GestureMachine.Kind.MOVE && !pending.isEmpty()
                 && pending.peekLast().kind == GestureMachine.Kind.MOVE) {
@@ -122,7 +130,7 @@ final class GestureQueue {
             reset();
             return;
         }
-        remember(action);
+        remember(stroke);
     }
 
     private Stroke strokeOf(GestureMachine.Action action) {
@@ -135,7 +143,14 @@ final class GestureQueue {
                         SEGMENT_MS, 0, 0, false);
             case UP:
                 long duration = action.fling ? FLING_MS : CLICK_MS;
-                return new Stroke(Kind.LIFT, lastX, lastY, action.x, action.y, false,
+                float toX = action.x;
+                float toY = action.y;
+                if (action.fling) {
+                    // The player draws this end; remember it so the next stroke starts there.
+                    toX = Math.max(0f, action.x + action.vx * FLING_MS / 1000f);
+                    toY = Math.max(0f, action.y + action.vy * FLING_MS / 1000f);
+                }
+                return new Stroke(Kind.LIFT, lastX, lastY, toX, toY, false,
                         duration, action.vx, action.vy, action.fling);
             case LONG_PRESS:
                 return new Stroke(Kind.LONG_PRESS, action.x, action.y, action.x, action.y, false,
@@ -145,14 +160,10 @@ final class GestureQueue {
         }
     }
 
-    private void remember(GestureMachine.Action action) {
-        lastX = action.x;
-        lastY = action.y;
-        if (action.kind == GestureMachine.Kind.DOWN || action.kind == GestureMachine.Kind.MOVE) {
-            fingerDown = true;
-        } else {
-            fingerDown = false;
-        }
+    private void remember(Stroke stroke) {
+        lastX = stroke.toX;
+        lastY = stroke.toY;
+        fingerDown = stroke.willContinue;
     }
 
     private void reset() {

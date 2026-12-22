@@ -123,17 +123,17 @@ public final class WifiHarness {
         }
 
         @Override
-        public void onLinked() {
+        public void onLinked(int session) {
             System.out.println("linked");
         }
 
         @Override
-        public void onLost() {
+        public void onLost(int session) {
             System.out.println("lost");
         }
 
         @Override
-        public void onCommand(int command) {
+        public void onCommand(int session, int command) {
             System.out.println("command " + command);
             if (command == EdgeEvents.COMMAND_STRIP_LEFT) {
                 pointer.setDisplay(2560, 1600, 2f, false);
@@ -143,7 +143,7 @@ public final class WifiHarness {
         }
 
         @Override
-        public void onMouse(long sentMicros, byte[] report) {
+        public void onMouse(int session, long sentMicros, byte[] report) {
             int dx = report[1];
             int dy = report[2];
             System.out.println("mouse buttons=" + (report[0] & 0xFF)
@@ -161,38 +161,38 @@ public final class WifiHarness {
         }
 
         @Override
-        public void onKeyboard(byte[] report) {
+        public void onKeyboard(int session, byte[] report) {
             System.out.println("keyboard modifiers=" + (report[0] & 0xFF)
                     + " keys=" + (report[2] & 0xFF) + "," + (report[3] & 0xFF));
         }
 
         @Override
-        public void onTouchpad(byte[] report) {
+        public void onTouchpad(int session, byte[] report) {
             System.out.println("touchpad contacts=" + (report[15] & 0xFF));
         }
 
         @Override
-        public void onText(String text) {
+        public void onText(int session, String text) {
             System.out.println("text bytes=" + text.length());
         }
 
         @Override
-        public void onClipboard(String text) {
+        public void onClipboard(int session, String text) {
             System.out.println("clipboard bytes=" + text.length());
         }
 
         @Override
-        public void onHeartbeat(long sentMicros) {
+        public void onHeartbeat(int session, long sentMicros) {
             System.out.println("heartbeat t=" + sentMicros);
         }
 
         @Override
-        public void onCursor(boolean tabletHasCursor) {
+        public void onCursor(int session, boolean tabletHasCursor) {
             System.out.println("cursor " + (tabletHasCursor ? 1 : 0));
         }
 
         @Override
-        public void onBufferMillis(int millis) {
+        public void onBufferMillis(int session, int millis) {
             System.out.println("buffer " + millis);
         }
 

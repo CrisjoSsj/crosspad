@@ -51,6 +51,9 @@ public final class WifiServerTest {
         repeatedNonceProofIsRejected(serverContext, fingerprint, key);
         greetingIsFirstEvenWhenSendRaces(serverContext, fingerprint, key);
         handshakeRuntimeExceptionLeavesTheServerRunning(serverContext, fingerprint, key);
+        stopDuringAcceptDoesNotThrow(serverContext, fingerprint, key);
+        framesAfterLostAreNotDispatched(serverContext, fingerprint, key);
+        stopDuringPromotionClosesTheSession(serverContext, fingerprint, key);
 
         deleteTree(dir);
         if (failures > 0) {
@@ -298,6 +301,85 @@ public final class WifiServerTest {
         }
     }
 
+    /** Error guessing: stop can null the listening socket while accept is between the running check and accept. */
+    private static void stopDuringAcceptDoesNotThrow(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Throwable> crash = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> crash.compareAndSet(null, error));
+        try {
+            for (int i = 0; i < 80; i++) {
+                Harness harness = Harness.start(context, fingerprint, key, 2000, 2000);
+                harness.server.stop();
+                harness.close();
+            }
+            Thread.sleep(50);
+            if (crash.get() != null) {
+                fail("accept loop threw " + crash.get().getClass().getName());
+            }
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous);
+        }
+    }
+
+    /** After onLost, a frame already read from the old session must not be delivered. */
+    private static void framesAfterLostAreNotDispatched(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            Client client = harness.connect();
+            client.handshake(key, fingerprint);
+            client.read(7);
+            for (int i = 0; i < 20; i++) {
+                client.out.write(WifiFrames.encode(WifiFrames.TYPE_CURSOR, new byte[] {1}));
+            }
+            client.out.flush();
+            harness.server.stop();
+            check("lost after stop", harness.lost.await(2, TimeUnit.SECONDS) ? 1 : 0, 1);
+            int lostAt = harness.listener.events.indexOf("lost");
+            check("lost recorded", lostAt >= 0 ? 1 : 0, 1);
+            for (int i = lostAt + 1; i < harness.listener.events.size(); i++) {
+                if ("cursor".equals(harness.listener.events.get(i))) {
+                    fail("cursor dispatched after lost");
+                    break;
+                }
+            }
+            client.close();
+        }
+    }
+
+    /** A session that finished the proof while stop ran must not become the proven one. */
+    private static void stopDuringPromotionClosesTheSession(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        CountDownLatch inGreeting = new CountDownLatch(1);
+        CountDownLatch releaseGreeting = new CountDownLatch(1);
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            harness.listener.blockGreeting = () -> {
+                inGreeting.countDown();
+                try {
+                    releaseGreeting.await(2, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            Client client = harness.connect();
+            Thread handshake = new Thread(() -> {
+                try {
+                    client.handshake(key, fingerprint);
+                } catch (Exception ignored) {
+                    // Stop closes the socket under the handshake.
+                }
+            });
+            handshake.start();
+            check("greeting started", inGreeting.await(2, TimeUnit.SECONDS) ? 1 : 0, 1);
+            harness.server.stop();
+            releaseGreeting.countDown();
+            handshake.join(2000);
+            check("not connected after stop", harness.server.isConnected() ? 1 : 0, 0);
+            check("client closed", client.readOrEnd(1) ? 1 : 0, 1);
+            client.close();
+        }
+    }
+
     private static void generateCertificate(File store) throws Exception {
         Process process = new ProcessBuilder(
                 "keytool", "-genkeypair", "-alias", "crosspad", "-keyalg", "EC",
@@ -484,64 +566,73 @@ public final class WifiServerTest {
         Harness harness;
         volatile boolean linked;
         volatile Boolean cursor;
+        volatile Runnable blockGreeting;
         final List<Integer> commands = new CopyOnWriteArrayList<>();
+        final List<String> events = new CopyOnWriteArrayList<>();
 
         @Override
         public byte[] greeting() {
+            Runnable block = blockGreeting;
+            if (block != null) {
+                block.run();
+            }
             return EdgeEvents.greeting(true);
         }
 
         @Override
-        public void onLinked() {
+        public void onLinked(int session) {
             linked = true;
+            events.add("linked");
             if (harness != null) {
                 harness.linked.countDown();
             }
         }
 
         @Override
-        public void onLost() {
+        public void onLost(int session) {
+            events.add("lost");
             if (harness != null) {
                 harness.lost.countDown();
             }
         }
 
         @Override
-        public void onCommand(int command) {
+        public void onCommand(int session, int command) {
             commands.add(command);
         }
 
         @Override
-        public void onMouse(long sentMicros, byte[] report) {
+        public void onMouse(int session, long sentMicros, byte[] report) {
         }
 
         @Override
-        public void onKeyboard(byte[] report) {
+        public void onKeyboard(int session, byte[] report) {
         }
 
         @Override
-        public void onTouchpad(byte[] report) {
+        public void onTouchpad(int session, byte[] report) {
         }
 
         @Override
-        public void onText(String text) {
+        public void onText(int session, String text) {
         }
 
         @Override
-        public void onClipboard(String text) {
+        public void onClipboard(int session, String text) {
         }
 
         @Override
-        public void onHeartbeat(long sentMicros) {
+        public void onHeartbeat(int session, long sentMicros) {
         }
 
         @Override
-        public void onCursor(boolean tabletHasCursor) {
+        public void onCursor(int session, boolean tabletHasCursor) {
             cursor = tabletHasCursor;
+            events.add("cursor");
         }
 
         @Override
-        public void onBufferMillis(int millis) {
+        public void onBufferMillis(int session, int millis) {
         }
 
         @Override

@@ -62,7 +62,7 @@ struct TabletArrangementStatusTests {
         #expect(TabletArrangementStatus.text(
             sharingOn: true, pause: nil, connected: false, wireless: true,
             missing: TabletLinkChooser.missingStatus(for: .wifiOnly))
-            == "Activa la Depuración inalámbrica en la tablet, en la misma red Wi‑Fi")
+            == "Abre Crosspad en la tablet y conéctala a la misma red Wi‑Fi")
     }
 
     @Test("Sharing off wins over a paused or missing tablet")

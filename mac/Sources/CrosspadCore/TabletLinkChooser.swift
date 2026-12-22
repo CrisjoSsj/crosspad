@@ -71,13 +71,15 @@ public enum TabletLinkChooser {
         }
         switch mode {
         case .wifiOnly:
-            return "Activa la Depuración inalámbrica en la tablet, en la misma red Wi‑Fi"
+            return TabletWifiAuth.missingWifiStatus
         case .cableOnly:
             return "Conecta la tablet con el cable USB…"
         case .automatic:
-            return "Conecta la tablet con el cable USB, o activa la Depuración inalámbrica en la misma red Wi‑Fi"
+            return TabletWifiAuth.missingAutomaticStatus
         }
     }
+
+    public static let localNetworkDeniedStatus = TabletWifiAuth.localNetworkDeniedStatus
 
     /// USB accessory first: it scrolls smoothly and needs no developer options. The caller must try it
     /// before running adb, because starting adb's server takes the cable when USB debugging is on.

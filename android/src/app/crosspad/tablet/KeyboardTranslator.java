@@ -37,6 +37,8 @@ final class KeyboardTranslator {
     }
 
     private byte[] previous = new byte[8];
+    /** What each held usage did on press, so release undoes that and not the modifiers now. */
+    private final Kind[] pressed = new Kind[256];
 
     List<Action> feed(byte[] report) {
         List<Action> actions = new ArrayList<>();
@@ -45,7 +47,9 @@ final class KeyboardTranslator {
         boolean[] was = keys(previous);
         for (int usage = 0; usage < now.length; usage++) {
             if (now[usage] && !was[usage]) {
-                actions.add(press(usage, mods));
+                Action action = press(usage, mods);
+                pressed[usage] = action.kind;
+                actions.add(action);
             } else if (!now[usage] && was[usage]) {
                 actions.add(release(usage, mods));
             }
@@ -82,7 +86,7 @@ final class KeyboardTranslator {
         if (usage == 0x29) {
             return new Action(Kind.BACK, usage, mods);
         }
-        if (usage == 0x28) {
+        if (usage == 0x28 || usage == 0x58) {
             return new Action(Kind.ENTER, usage, mods);
         }
         if (usage == 0x4F || usage == 0x50 || usage == 0x51 || usage == 0x52) {
@@ -92,17 +96,15 @@ final class KeyboardTranslator {
     }
 
     private Action release(int usage, int mods) {
-        if (usage == 0x29 || usage == 0x28
-                || usage == 0x4F || usage == 0x50 || usage == 0x51 || usage == 0x52) {
+        Kind did = pressed[usage];
+        pressed[usage] = null;
+        if (did == Kind.KEY_DOWN || did == Kind.ENTER || did == Kind.ARROW) {
             return new Action(Kind.KEY_UP, usage, mods);
         }
-        if (meta(previous[0] & 0xFF) && metaShortcut(usage, previous[0] & 0xFF) != null) {
-            return new Action(Kind.IGNORE, usage, mods);
+        if (did == null) {
+            return new Action(Kind.KEY_UP, usage, mods);
         }
-        if (ctrl(previous[0] & 0xFF) && (usage == 0x06 || usage == 0x1B || usage == 0x19 || usage == 0x04)) {
-            return new Action(Kind.IGNORE, usage, mods);
-        }
-        return new Action(Kind.KEY_UP, usage, mods);
+        return new Action(Kind.IGNORE, usage, mods);
     }
 
     /** Same mapping as {@code HIDKeyboard.hyperOSShortcut}; keys with no equivalent are ignored. */

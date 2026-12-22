@@ -23,26 +23,28 @@ public final class WifiPointerTest {
     /** State transition: park slam enters the strip, the +6 step leaves it. */
     private static void parkingOnTheLeftReportsEnterThenExit() {
         WifiPointer pointer = new WifiPointer(2560, 1600, 1f, false);
-        List<WifiPointer.Edge> events = pointer.park(-4000, 6);
-        check("park events", events.size(), 2);
-        check("enter", events.get(0).type, EdgeEvents.ENTER);
-        check("exit", events.get(1).type, EdgeEvents.EXIT);
+        List<WifiPointer.Edge> slam = pointer.move(-4000, 0);
+        List<WifiPointer.Edge> step = pointer.move(6, 0);
+        check("park events", slam.size() + step.size(), 2);
+        check("enter", slam.get(0).type, EdgeEvents.ENTER);
+        check("exit", step.get(0).type, EdgeEvents.EXIT);
         check("left strip after park", pointer.onReturnStrip() ? 1 : 0, 0);
         check("x after +6", pointer.x(), 6);
     }
 
     private static void parkingOnTheRightReportsEnterThenExit() {
         WifiPointer pointer = new WifiPointer(2560, 1600, 1f, true);
-        List<WifiPointer.Edge> events = pointer.park(4000, -6);
-        check("right park events", events.size(), 2);
-        check("right enter", events.get(0).type, EdgeEvents.ENTER);
-        check("right exit", events.get(1).type, EdgeEvents.EXIT);
+        List<WifiPointer.Edge> slam = pointer.move(4000, 0);
+        List<WifiPointer.Edge> step = pointer.move(-6, 0);
+        check("right park events", slam.size() + step.size(), 2);
+        check("right enter", slam.get(0).type, EdgeEvents.ENTER);
+        check("right exit", step.get(0).type, EdgeEvents.EXIT);
         check("x after -6", pointer.x(), 2560 - 1 - 6);
     }
 
     private static void movingAlongTheStripReportsMove() {
         WifiPointer pointer = new WifiPointer(100, 100, 1f, false);
-        pointer.park(-4000, 0);
+        pointer.move(-4000, 0);
         List<WifiPointer.Edge> events = pointer.move(0, 10);
         check("move on strip", events.size(), 1);
         check("move type", events.get(0).type, EdgeEvents.MOVE);

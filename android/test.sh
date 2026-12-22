@@ -24,7 +24,11 @@ sources=(
   "$HERE/src/app/crosspad/tablet/WifiServer.java"
   "$HERE/src/app/crosspad/tablet/WifiPointer.java"
   "$HERE/src/app/crosspad/tablet/GestureMachine.java"
+  "$HERE/src/app/crosspad/tablet/GestureQueue.java"
   "$HERE/src/app/crosspad/tablet/KeyboardTranslator.java"
+  "$HERE/src/app/crosspad/tablet/HidKeys.java"
+  "$HERE/src/app/crosspad/tablet/WifiRetry.java"
+  "$HERE/src/app/crosspad/tablet/DockVisit.java"
   "$HERE/test/app/crosspad/tablet/PlayoutTest.java"
   "$HERE/test/app/crosspad/tablet/InputFramesTest.java"
   "$HERE/test/app/crosspad/tablet/EdgeEventsTest.java"
@@ -41,7 +45,11 @@ sources=(
   "$HERE/test/app/crosspad/tablet/WifiServerTest.java"
   "$HERE/test/app/crosspad/tablet/WifiPointerTest.java"
   "$HERE/test/app/crosspad/tablet/GestureMachineTest.java"
+  "$HERE/test/app/crosspad/tablet/GestureQueueTest.java"
   "$HERE/test/app/crosspad/tablet/KeyboardTranslatorTest.java"
+  "$HERE/test/app/crosspad/tablet/HidKeysTest.java"
+  "$HERE/test/app/crosspad/tablet/WifiRetryTest.java"
+  "$HERE/test/app/crosspad/tablet/DockVisitTest.java"
   "$HERE/test/app/crosspad/tablet/WifiHarness.java"
 )
 javac --release 17 -encoding UTF-8 -d "$OUT" "${sources[@]}"
@@ -61,4 +69,8 @@ java -cp "$OUT" app.crosspad.tablet.WifiFramesTest
 java -cp "$OUT" app.crosspad.tablet.WifiServerTest
 java -cp "$OUT" app.crosspad.tablet.WifiPointerTest
 java -cp "$OUT" app.crosspad.tablet.GestureMachineTest
+java -cp "$OUT" app.crosspad.tablet.GestureQueueTest
 java -cp "$OUT" app.crosspad.tablet.KeyboardTranslatorTest
+java -cp "$OUT" app.crosspad.tablet.HidKeysTest
+java -cp "$OUT" app.crosspad.tablet.WifiRetryTest
+java -cp "$OUT" app.crosspad.tablet.DockVisitTest

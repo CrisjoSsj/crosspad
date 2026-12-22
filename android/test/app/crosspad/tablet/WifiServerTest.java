@@ -49,6 +49,8 @@ public final class WifiServerTest {
         cleanStopClosesTheClient(serverContext, fingerprint, key);
         unknownTypeClosesTheLink(serverContext, fingerprint, key);
         repeatedNonceProofIsRejected(serverContext, fingerprint, key);
+        greetingIsFirstEvenWhenSendRaces(serverContext, fingerprint, key);
+        handshakeRuntimeExceptionLeavesTheServerRunning(serverContext, fingerprint, key);
 
         deleteTree(dir);
         if (failures > 0) {
@@ -105,7 +107,7 @@ public final class WifiServerTest {
 
     private static void noKeyClosesAfterTheHello(SSLContext context, byte[] fingerprint)
             throws Exception {
-        try (Harness harness = Harness.start(context, fingerprint, null, 2000, 2000)) {
+        try (Harness harness = Harness.start(context, fingerprint, (byte[]) null, 2000, 2000)) {
             Client client = harness.connect();
             byte[] hello = client.read(37);
             check("no key flag", hello[4], 0);
@@ -242,6 +244,60 @@ public final class WifiServerTest {
         }
     }
 
+    /** Concurrent send() during the handshake must not put a frame before PNT1. */
+    private static void greetingIsFirstEvenWhenSendRaces(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+            Thread hammer = new Thread(() -> {
+                byte[] frame = EdgeEvents.encode(EdgeEvents.ENTER, 0.5f);
+                while (!stop.get()) {
+                    harness.server.send(frame);
+                }
+            }, "crosspad-wifi-send-race");
+            hammer.start();
+            Client client = harness.connect();
+            client.handshake(key, fingerprint);
+            byte[] greeting = client.read(7);
+            stop.set(true);
+            hammer.join(1000);
+            checkBytes("greeting before any raced frame", greeting, EdgeEvents.greeting(true));
+            client.close();
+        }
+    }
+
+    private static void handshakeRuntimeExceptionLeavesTheServerRunning(
+            SSLContext context, byte[] fingerprint, byte[] key) throws Exception {
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        try (Harness harness = Harness.start(context, fingerprint, new WifiServer.Keys() {
+            @Override
+            public boolean hasKey() {
+                return true;
+            }
+
+            @Override
+            public byte[] hmac(byte[]... parts) {
+                if (calls.getAndIncrement() == 0) {
+                    throw new RuntimeException("keystore");
+                }
+                return WifiProtocol.hmac(key, parts);
+            }
+        }, 2000, 2000)) {
+            Client first = harness.connect();
+            first.read(37);
+            byte[] macNonce = range(0x40, 0x5F);
+            first.out.write(macNonce);
+            first.out.write(new byte[32]);
+            first.out.flush();
+            check("broken handshake closed", first.readOrEnd(1) ? 1 : 0, 1);
+            first.close();
+            Client second = harness.connect();
+            second.handshake(key, fingerprint);
+            checkBytes("server still greets", second.read(7), EdgeEvents.greeting(true));
+            second.close();
+        }
+    }
+
     private static void generateCertificate(File store) throws Exception {
         Process process = new ProcessBuilder(
                 "keytool", "-genkeypair", "-alias", "crosspad", "-keyalg", "EC",
@@ -351,6 +407,21 @@ public final class WifiServerTest {
 
         static Harness start(SSLContext context, byte[] fingerprint, byte[] key,
                 int handshakeMs, int silenceMs) throws IOException {
+            return start(context, fingerprint, new WifiServer.Keys() {
+                @Override
+                public boolean hasKey() {
+                    return key != null;
+                }
+
+                @Override
+                public byte[] hmac(byte[]... parts) {
+                    return key == null ? null : WifiProtocol.hmac(key, parts);
+                }
+            }, handshakeMs, silenceMs);
+        }
+
+        static Harness start(SSLContext context, byte[] fingerprint, WifiServer.Keys keys,
+                int handshakeMs, int silenceMs) throws IOException {
             ServerSocket probe = new ServerSocket();
             probe.bind(new InetSocketAddress("127.0.0.1", 0));
             int port = probe.getLocalPort();
@@ -358,17 +429,7 @@ public final class WifiServerTest {
             RecordingListener listener = new RecordingListener();
             WifiServer server = new WifiServer(
                     () -> open(context, port),
-                    new WifiServer.Keys() {
-                        @Override
-                        public boolean hasKey() {
-                            return key != null;
-                        }
-
-                        @Override
-                        public byte[] hmac(byte[]... parts) {
-                            return key == null ? null : WifiProtocol.hmac(key, parts);
-                        }
-                    },
+                    keys,
                     fingerprint,
                     listener,
                     handshakeMs,
@@ -481,6 +542,10 @@ public final class WifiServerTest {
 
         @Override
         public void onBufferMillis(int millis) {
+        }
+
+        @Override
+        public void onAcceptEnded() {
         }
     }
 

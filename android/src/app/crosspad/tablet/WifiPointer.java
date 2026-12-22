@@ -84,14 +84,6 @@ final class WifiPointer {
         return edgeEvents();
     }
 
-    /** Parking slams the pointer into the return edge, then steps just inside the screen. */
-    List<Edge> park(int slamDx, int stepDx) {
-        List<Edge> events = new ArrayList<>();
-        events.addAll(move(slamDx, 0));
-        events.addAll(move(stepDx, 0));
-        return events;
-    }
-
     private List<Edge> edgeEvents() {
         List<Edge> events = new ArrayList<>();
         boolean now = onReturnStrip();

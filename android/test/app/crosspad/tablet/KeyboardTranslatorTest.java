@@ -13,6 +13,11 @@ public final class KeyboardTranslatorTest {
         metaHomeAndIgnoredClose();
         escapeGoesBack();
         enterAndArrowsAreNamed();
+        keypadEnterIsAnEnter();
+        punctuationKeysStayKeys();
+        ctrlAltCReleasesTheRepeatingKey();
+        ctrlPressedAfterCStillReleasesTheKey();
+        modifiersReleasedBeforeTheKeyUndoThePress();
         emptyReportReleasesHeldKeys();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
@@ -76,6 +81,52 @@ public final class KeyboardTranslatorTest {
         check("enter", keys.feed(report(0, 0x28)).get(0).kind == KeyboardTranslator.Kind.ENTER ? 1 : 0, 1);
         keys.feed(report(0, 0));
         check("up arrow", keys.feed(report(0, 0x52)).get(0).kind == KeyboardTranslator.Kind.ARROW ? 1 : 0, 1);
+    }
+
+    private static void keypadEnterIsAnEnter() {
+        KeyboardTranslator keys = new KeyboardTranslator();
+        check("keypad enter", keys.feed(report(0, 0x58)).get(0).kind == KeyboardTranslator.Kind.ENTER ? 1 : 0, 1);
+        List<KeyboardTranslator.Action> up = keys.feed(report(0, 0));
+        check("keypad enter up", up.get(0).kind == KeyboardTranslator.Kind.KEY_UP ? 1 : 0, 1);
+        check("keypad enter usage", up.get(0).usage, 0x58);
+    }
+
+    private static void punctuationKeysStayKeys() {
+        KeyboardTranslator keys = new KeyboardTranslator();
+        List<KeyboardTranslator.Action> equals = keys.feed(report(KeyboardTranslator.LEFT_CTRL, 0x2E));
+        check("ctrl equals is a key", equals.get(0).kind == KeyboardTranslator.Kind.KEY_DOWN ? 1 : 0, 1);
+        keys.feed(report(0, 0));
+        List<KeyboardTranslator.Action> minus = keys.feed(report(KeyboardTranslator.LEFT_CTRL, 0x2D));
+        check("ctrl minus is a key", minus.get(0).kind == KeyboardTranslator.Kind.KEY_DOWN ? 1 : 0, 1);
+    }
+
+    /** Decision table: Ctrl+Alt+C is a repeating key, so its release must be KEY_UP. */
+    private static void ctrlAltCReleasesTheRepeatingKey() {
+        KeyboardTranslator keys = new KeyboardTranslator();
+        int mods = KeyboardTranslator.LEFT_CTRL | KeyboardTranslator.LEFT_ALT;
+        List<KeyboardTranslator.Action> down = keys.feed(report(mods, 0x06));
+        check("ctrl alt c down", down.get(0).kind == KeyboardTranslator.Kind.KEY_DOWN ? 1 : 0, 1);
+        List<KeyboardTranslator.Action> up = keys.feed(report(mods, 0));
+        check("ctrl alt c up", up.get(0).kind == KeyboardTranslator.Kind.KEY_UP ? 1 : 0, 1);
+    }
+
+    /** C was pressed with no Ctrl, so the later Ctrl must not turn the release into IGNORE. */
+    private static void ctrlPressedAfterCStillReleasesTheKey() {
+        KeyboardTranslator keys = new KeyboardTranslator();
+        List<KeyboardTranslator.Action> down = keys.feed(report(0, 0x06));
+        check("c down", down.get(0).kind == KeyboardTranslator.Kind.KEY_DOWN ? 1 : 0, 1);
+        keys.feed(report(KeyboardTranslator.LEFT_CTRL, 0x06));
+        List<KeyboardTranslator.Action> up = keys.feed(report(KeyboardTranslator.LEFT_CTRL, 0));
+        check("c up after ctrl", up.get(0).kind == KeyboardTranslator.Kind.KEY_UP ? 1 : 0, 1);
+    }
+
+    private static void modifiersReleasedBeforeTheKeyUndoThePress() {
+        KeyboardTranslator keys = new KeyboardTranslator();
+        List<KeyboardTranslator.Action> copy = keys.feed(report(KeyboardTranslator.LEFT_CTRL, 0x06));
+        check("copy press", copy.get(0).kind == KeyboardTranslator.Kind.COPY ? 1 : 0, 1);
+        keys.feed(report(0, 0x06));
+        List<KeyboardTranslator.Action> up = keys.feed(report(0, 0));
+        check("copy release stays ignore", up.get(0).kind == KeyboardTranslator.Kind.IGNORE ? 1 : 0, 1);
     }
 
     private static void emptyReportReleasesHeldKeys() {

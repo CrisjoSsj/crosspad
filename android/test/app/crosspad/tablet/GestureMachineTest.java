@@ -12,7 +12,12 @@ public final class GestureMachineTest {
         rightButtonIsALongPress();
         buttonFourGoesBack();
         wheelJoinsBurstsInTheUsbDirection();
+        threeNotchesScrollThreeTimesAsFarAsOne();
+        wheelEndsByItselfAfterTheLastNotch();
+        clickLiftsTheWheelFingerFirst();
+        wheelLiftsAndRestartsAtTheBorder();
         touchpadFingerFollowsTheCentreAndFlings();
+        touchpadDoesNotFlingWhenTheFingersRested();
         touchpadLiftAndRestartAtTheEdge();
         cancelResetsToACleanState();
         releaseAllLiftsAHeldFinger();
@@ -61,8 +66,63 @@ public final class GestureMachineTest {
         check("wheel swipe down", first.get(1).y > 40 ? 1 : 0, 1);
         List<GestureMachine.Action> second = machine.mouse(mouse(0, 0, 0, 1, 0), 30, 40, 1);
         check("burst stays down", second.get(0).kind == GestureMachine.Kind.MOVE ? 1 : 0, 1);
-        List<GestureMachine.Action> pan = machine.mouse(mouse(0, 0, 0, 0, 1), 30, 40, 2);
-        check("pan swipe left for positive pan", pan.get(0).x < first.get(1).x ? 1 : 0, 1);
+        List<GestureMachine.Action> pan = machine.mouse(mouse(0, 0, 0, 0, 1), 200, 40, 2);
+        GestureMachine.Action panMove = pan.get(pan.size() - 1);
+        check("pan swipe left for positive pan", panMove.x < 200 ? 1 : 0, 1);
+    }
+
+    /** Boundary: the notch count scales the swipe; signum alone would make 3 equal 1. */
+    private static void threeNotchesScrollThreeTimesAsFarAsOne() {
+        GestureMachine one = machine();
+        List<GestureMachine.Action> single = one.mouse(mouse(0, 0, 0, 1, 0), 30, 40, 0);
+        float oneDistance = single.get(1).y - 40;
+        GestureMachine three = machine();
+        List<GestureMachine.Action> triple = three.mouse(mouse(0, 0, 0, 3, 0), 30, 40, 0);
+        float threeDistance = triple.get(1).y - 40;
+        check("one notch distance", (long) oneDistance, GestureMachine.WHEEL_SWIPE_PX);
+        check("three notches", (long) threeDistance, 3L * GestureMachine.WHEEL_SWIPE_PX);
+    }
+
+    private static void wheelEndsByItselfAfterTheLastNotch() {
+        GestureMachine machine = machine();
+        machine.mouse(mouse(0, 0, 0, 1, 0), 30, 40, 0);
+        List<GestureMachine.Action> ended = machine.endScroll();
+        check("idle lift", ended.get(0).kind == GestureMachine.Kind.UP ? 1 : 0, 1);
+        check("finger lifted after idle", machine.fingerDown() ? 1 : 0, 0);
+        List<GestureMachine.Action> again = machine.endScroll();
+        check("second idle is a no-op", again.size(), 0);
+    }
+
+    private static void clickLiftsTheWheelFingerFirst() {
+        GestureMachine machine = machine();
+        machine.mouse(mouse(0, 0, 0, 1, 0), 30, 40, 0);
+        List<GestureMachine.Action> click = machine.mouse(mouse(1, 0, 0, 0, 0), 30, 40, 1);
+        check("scroll lift before click", click.get(0).kind == GestureMachine.Kind.UP ? 1 : 0, 1);
+        check("click down after the lift", click.get(1).kind == GestureMachine.Kind.DOWN ? 1 : 0, 1);
+        machine.mouse(mouse(0, 0, 0, 0, 0), 30, 40, 2);
+        machine.mouse(mouse(0, 0, 0, 1, 0), 30, 40, 3);
+        List<GestureMachine.Action> right = machine.mouse(mouse(2, 0, 0, 0, 0), 30, 40, 4);
+        check("scroll lift before right click", right.get(0).kind == GestureMachine.Kind.UP ? 1 : 0, 1);
+        check("long press after the lift", right.get(1).kind == GestureMachine.Kind.LONG_PRESS ? 1 : 0, 1);
+    }
+
+    private static void wheelLiftsAndRestartsAtTheBorder() {
+        GestureMachine machine = machine();
+        machine.setBounds(100, 100);
+        machine.mouse(mouse(0, 0, 0, 1, 0), 50, 90, 0);
+        List<GestureMachine.Action> actions = machine.mouse(mouse(0, 0, 0, 1, 0), 50, 90, 1);
+        boolean sawUp = false;
+        boolean sawDown = false;
+        for (GestureMachine.Action action : actions) {
+            if (action.kind == GestureMachine.Kind.UP) {
+                sawUp = true;
+            }
+            if (action.kind == GestureMachine.Kind.DOWN) {
+                sawDown = true;
+            }
+        }
+        check("wheel lifted at the border", sawUp ? 1 : 0, 1);
+        check("wheel started again", sawDown ? 1 : 0, 1);
     }
 
     private static void touchpadFingerFollowsTheCentreAndFlings() {
@@ -77,6 +137,18 @@ public final class GestureMachineTest {
         List<GestureMachine.Action> up = machine.touchpad(pad(0, 0, 0, 0, 0), 100, 200, 20_000_000L);
         check("fling release", up.get(0).fling ? 1 : 0, 1);
         check("release speed", up.get(0).vx > 0 ? 1 : 0, 1);
+    }
+
+    /** After the fingers rest longer than the 50 ms window, the lift is not a fling. */
+    private static void touchpadDoesNotFlingWhenTheFingersRested() {
+        GestureMachine machine = machine();
+        machine.touchpad(pad(2000, 1250, 2200, 1250, 2), 100, 200, 0);
+        machine.touchpad(pad(2100, 1250, 2300, 1250, 2), 100, 200, 10_000_000L);
+        machine.touchpad(pad(2100, 1250, 2300, 1250, 2), 100, 200, 70_000_000L);
+        List<GestureMachine.Action> up = machine.touchpad(pad(0, 0, 0, 0, 0), 100, 200, 80_000_000L);
+        check("rested lift is not a fling", up.get(0).fling ? 1 : 0, 0);
+        check("rested speed x", (long) up.get(0).vx, 0);
+        check("rested speed y", (long) up.get(0).vy, 0);
     }
 
     private static void touchpadLiftAndRestartAtTheEdge() {

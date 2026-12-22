@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
@@ -55,6 +54,9 @@ final class WifiServer {
         void onCursor(boolean tabletHasCursor);
 
         void onBufferMillis(int millis);
+
+        /** The accept loop ended while the server was still supposed to be running. */
+        void onAcceptEnded();
     }
 
     private final Sockets sockets;
@@ -144,6 +146,9 @@ final class WifiServer {
             try {
                 socket = server.accept();
             } catch (IOException e) {
+                if (running) {
+                    listener.onAcceptEnded();
+                }
                 return;
             }
             Session session = new Session(socket);
@@ -184,17 +189,26 @@ final class WifiServer {
             }
             byte[] tabletProof = keys.hmac(WifiProtocol.TABLET_CONTEXT, tabletNonce, macNonce, fingerprint);
             session.writeNow(tabletProof);
+            // Greeting first: send() must not see this session until PNT1 is on the wire.
+            session.writeNow(listener.greeting());
             session.socket.setSoTimeout(0);
             becomeProven(session);
-            session.writeNow(listener.greeting());
             listener.onLinked();
             readFrames(session);
         } catch (IOException e) {
-            session.close();
-            dropUnproven(session);
-            if (proven == session) {
-                lose(session);
-            }
+            closeFailedHandshake(session);
+        } catch (RuntimeException e) {
+            // Keystore code can throw ProviderException; that must not kill the accessibility service.
+            System.err.println("Wi-Fi handshake failed: " + e.getClass().getName());
+            closeFailedHandshake(session);
+        }
+    }
+
+    private void closeFailedHandshake(Session session) {
+        session.close();
+        dropUnproven(session);
+        if (proven == session) {
+            lose(session);
         }
     }
 
@@ -355,7 +369,6 @@ final class WifiServer {
         final OutputStream output;
         final long started = System.nanoTime();
         final ConcurrentLinkedQueue<byte[]> writes = new ConcurrentLinkedQueue<>();
-        final AtomicInteger queued = new AtomicInteger();
         volatile boolean alive = true;
         volatile long lastHeard = started;
         Thread writer;
@@ -368,8 +381,17 @@ final class WifiServer {
                 in = socket.getInputStream();
                 out = socket.getOutputStream();
             } catch (IOException e) {
-                in = InputStream.nullInputStream();
-                out = OutputStream.nullOutputStream();
+                in = new InputStream() {
+                    @Override
+                    public int read() {
+                        return -1;
+                    }
+                };
+                out = new OutputStream() {
+                    @Override
+                    public void write(int b) {
+                    }
+                };
                 alive = false;
             }
             this.input = in;
@@ -387,7 +409,6 @@ final class WifiServer {
                 return;
             }
             writes.add(frame);
-            queued.incrementAndGet();
             synchronized (writes) {
                 writes.notifyAll();
             }
@@ -412,7 +433,6 @@ final class WifiServer {
                         }
                         continue;
                     }
-                    queued.decrementAndGet();
                     writeNow(frame);
                 }
             } catch (IOException | InterruptedException e) {

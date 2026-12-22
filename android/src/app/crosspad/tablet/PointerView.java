@@ -11,7 +11,8 @@ import android.view.View;
  * itself stays put so the system does not relayout on every HID report.
  */
 final class PointerView extends View {
-    private static final float ARROW = 18f;
+    private static final float ARROW_DP = 20f;
+    private static final float STROKE_DP = 1.5f;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -21,19 +22,21 @@ final class PointerView extends View {
 
     PointerView(Context context) {
         super(context);
+        float density = context.getResources().getDisplayMetrics().density;
+        float arrowHeight = ARROW_DP * density;
         fill.setStyle(Paint.Style.FILL);
         fill.setColor(0xFF202124);
         stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(2.5f);
+        stroke.setStrokeWidth(STROKE_DP * density);
         stroke.setColor(0xFFFFFFFF);
         setWillNotDraw(false);
         arrow.moveTo(0, 0);
-        arrow.lineTo(0, ARROW);
-        arrow.lineTo(ARROW * 0.35f, ARROW * 0.72f);
-        arrow.lineTo(ARROW * 0.55f, ARROW * 1.15f);
-        arrow.lineTo(ARROW * 0.78f, ARROW * 1.05f);
-        arrow.lineTo(ARROW * 0.52f, ARROW * 0.62f);
-        arrow.lineTo(ARROW * 0.95f, ARROW * 0.62f);
+        arrow.lineTo(0, arrowHeight);
+        arrow.lineTo(arrowHeight * 0.35f, arrowHeight * 0.72f);
+        arrow.lineTo(arrowHeight * 0.55f, arrowHeight * 1.15f);
+        arrow.lineTo(arrowHeight * 0.78f, arrowHeight * 1.05f);
+        arrow.lineTo(arrowHeight * 0.52f, arrowHeight * 0.62f);
+        arrow.lineTo(arrowHeight * 0.95f, arrowHeight * 0.62f);
         arrow.close();
     }
 

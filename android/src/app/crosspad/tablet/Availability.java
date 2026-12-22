@@ -41,11 +41,11 @@ final class Availability {
         CrosspadTileService.refresh(app);
     }
 
-    /** Tells the Mac the combined switch-and-service value on both links. */
+    /** Tells the Mac the combined switch-and-service value on the adb link and on Crosspad's own Wi-Fi link. */
     static void publish(Context context) {
         byte[] frame = EdgeEvents.encodeAvailability(currentValue(context));
         AccessoryLink.send(frame);
-        EdgeService.sendOnWifiLink(frame);
+        EdgeService.sendOnHelperLinks(frame);
     }
 
     private static SharedPreferences prefs(Context context) {

@@ -17,6 +17,8 @@ import java.util.List;
  */
 final class WifiInput {
     private static final long DOCK_DWELL_MS = 300;
+    /** A wheel swipe ends if no further notch arrives, so the finger cannot stay down. */
+    static final long WHEEL_IDLE_MS = 80;
 
     interface Host {
         void sendToMac(byte[] frame);
@@ -38,6 +40,8 @@ final class WifiInput {
     private boolean tabletHasCursor;
     private boolean keyboardHidden;
     private Runnable pendingDock;
+    private final DockVisit dockVisit = new DockVisit();
+    private final Runnable endWheel = this::endWheelSwipe;
 
     WifiInput(AccessibilityService service, Handler main, Host host) {
         this.service = service;
@@ -70,8 +74,13 @@ final class WifiInput {
         if (pointerView != null) {
             pointerView.moveTo(pointer.xExact(), pointer.yExact());
         }
-        gestures.setPointer(pointer.xExact(), pointer.yExact());
         player.play(gestures.mouse(report, pointer.xExact(), pointer.yExact(), System.nanoTime()));
+        if (report[3] != 0 || report[4] != 0) {
+            main.removeCallbacks(endWheel);
+            main.postDelayed(endWheel, WHEEL_IDLE_MS);
+        } else {
+            main.removeCallbacks(endWheel);
+        }
         dockIfNeeded();
     }
 
@@ -124,16 +133,21 @@ final class WifiInput {
         giveCursorBack();
     }
 
+    private void endWheelSwipe() {
+        player.play(gestures.endScroll());
+    }
+
     void releaseAll() {
+        main.removeCallbacks(endWheel);
         player.release();
         keyboard.releaseAll();
         cancelDock();
+        dockVisit.move(false);
     }
 
     private void takeCursor() {
         tabletHasCursor = true;
         rebuildPointer();
-        pointer.parkAtCentre();
         attachPointer();
         hideKeyboard(true);
     }
@@ -157,11 +171,11 @@ final class WifiInput {
     }
 
     private void dockIfNeeded() {
-        if (!pointer.atBottom()) {
-            cancelDock();
-            return;
-        }
-        if (pendingDock != null) {
+        boolean atBottom = pointer.atBottom();
+        if (!dockVisit.move(atBottom)) {
+            if (!atBottom) {
+                cancelDock();
+            }
             return;
         }
         float x = pointer.xExact();
@@ -184,8 +198,7 @@ final class WifiInput {
     private void rebuildPointer() {
         Rect bounds = service.getSystemService(WindowManager.class).getCurrentWindowMetrics().getBounds();
         float density = service.getResources().getDisplayMetrics().density;
-        boolean right = ReturnEdge.gravity(service) == (android.view.Gravity.RIGHT | android.view.Gravity.TOP)
-                || (ReturnEdge.gravity(service) & Gravity.RIGHT) == Gravity.RIGHT;
+        boolean right = (ReturnEdge.gravity(service) & Gravity.RIGHT) == Gravity.RIGHT;
         if (pointer == null) {
             pointer = new WifiPointer(bounds.width(), bounds.height(), density, right);
         } else {

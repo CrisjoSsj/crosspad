@@ -49,27 +49,38 @@ public final class EdgeService extends AccessibilityService {
         return running != null;
     }
 
-    static boolean isWifiMacConnected() {
+    static boolean isAdbLinkConnected() {
         EdgeService service = running;
-        if (service == null) {
-            return false;
-        }
-        boolean adb = service.link != null && service.link.isConnected();
-        boolean wifi = service.wifiLink != null && service.wifiLink.isConnected();
-        return adb || wifi;
+        return service != null && service.link != null && service.link.isConnected();
     }
 
-    static void sendOnWifiLink(byte[] frame) {
+    static boolean isOwnWifiLinkConnected() {
         EdgeService service = running;
-        if (service == null) {
-            return;
-        }
-        if (service.link != null) {
+        return service != null && service.wifiLink != null && service.wifiLink.isConnected();
+    }
+
+    /** The home screen and the tile call either helper link Wi-Fi. */
+    static boolean isWifiMacConnected() {
+        return isAdbLinkConnected() || isOwnWifiLinkConnected();
+    }
+
+    static void sendOnAdbLink(byte[] frame) {
+        EdgeService service = running;
+        if (service != null && service.link != null) {
             service.link.send(frame);
         }
-        if (service.wifiLink != null) {
+    }
+
+    static void sendOnOwnWifiLink(byte[] frame) {
+        EdgeService service = running;
+        if (service != null && service.wifiLink != null) {
             service.wifiLink.send(frame);
         }
+    }
+
+    static void sendOnHelperLinks(byte[] frame) {
+        sendOnAdbLink(frame);
+        sendOnOwnWifiLink(frame);
     }
 
     /** Moves the return strip on the main thread; a no-op when the service is down or already there. */
@@ -92,6 +103,8 @@ public final class EdgeService extends AccessibilityService {
     protected void onServiceConnected() {
         // USB commands and the tile can arrive while the overlays are still being attached.
         running = this;
+        // A previous process may have died while the on-screen keyboard was hidden.
+        getSoftKeyboardController().setShowMode(SHOW_MODE_AUTO);
         AccessoryLink.reopenAttached(this);
         link = new EdgeLink(this, command -> mainHandler.post(() -> onCommand(command)));
         try {
@@ -122,12 +135,8 @@ public final class EdgeService extends AccessibilityService {
         if (!Availability.isOn(this)) {
             return;
         }
-        if (link != null) {
-            link.send(frame);
-        }
-        if (wifiLink != null) {
-            wifiLink.send(frame);
-        }
+        sendOnAdbLink(frame);
+        sendOnOwnWifiLink(frame);
         AccessoryLink.send(frame);
     }
 
@@ -295,7 +304,7 @@ public final class EdgeService extends AccessibilityService {
             wifiLink = new WifiLink(this, mainHandler, wifiInput, new WifiLink.Host() {
                 @Override
                 public void onCommand(int command) {
-                    mainHandler.post(() -> onCommand(command));
+                    mainHandler.post(() -> EdgeService.this.onCommand(command));
                 }
 
                 @Override

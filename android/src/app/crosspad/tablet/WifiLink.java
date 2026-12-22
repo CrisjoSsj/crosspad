@@ -47,12 +47,14 @@ final class WifiLink {
     private final Host host;
     private final ConnectivityManager connectivity;
     private final NsdManager nsd;
+    private final WifiRetry retry = new WifiRetry();
+    private final Runnable retryBind = this::retryIfStillUp;
 
     private WifiServer server;
     private InetAddress boundAddress;
     private Network wifiNetwork;
     private boolean registered;
-    private boolean nsdRegistered;
+    private NsdManager.RegistrationListener announcement;
     private volatile boolean running;
     private Playout playout = new Playout(DEFAULT_BUFFER_MS * MS, CATCH_UP_SPACING, DELAY_WINDOW);
     private final LinkedBlockingQueue<Scheduled> mouseQueue = new LinkedBlockingQueue<>();
@@ -72,31 +74,9 @@ final class WifiLink {
         @Override
         public void onLost(Network network) {
             if (network.equals(wifiNetwork)) {
-                unbind();
+                cancelRetry();
+                unbind(false);
             }
-        }
-    };
-
-    private final NsdManager.RegistrationListener registration = new NsdManager.RegistrationListener() {
-        @Override
-        public void onServiceRegistered(NsdServiceInfo serviceInfo) {
-            nsdRegistered = true;
-        }
-
-        @Override
-        public void onRegistrationFailed(NsdServiceInfo serviceInfo, int errorCode) {
-            nsdRegistered = false;
-            Log.w(TAG, "Could not announce the Wi-Fi link");
-        }
-
-        @Override
-        public void onServiceUnregistered(NsdServiceInfo serviceInfo) {
-            nsdRegistered = false;
-        }
-
-        @Override
-        public void onUnregistrationFailed(NsdServiceInfo serviceInfo, int errorCode) {
-            nsdRegistered = false;
         }
     };
 
@@ -128,6 +108,7 @@ final class WifiLink {
 
     void stop() {
         running = false;
+        cancelRetry();
         if (registered) {
             try {
                 connectivity.unregisterNetworkCallback(networks);
@@ -136,11 +117,10 @@ final class WifiLink {
             }
             registered = false;
         }
-        unbind();
+        unbind(true);
         if (player != null) {
             player.interrupt();
         }
-        main.post(input::onLinkLost);
     }
 
     void send(byte[] frame) {
@@ -167,7 +147,7 @@ final class WifiLink {
         if (server != null && address.equals(boundAddress)) {
             return;
         }
-        unbind();
+        closeServer(false);
         wifiNetwork = network;
         boundAddress = address;
         try {
@@ -190,42 +170,111 @@ final class WifiLink {
                     new ServerListener());
             server.start();
             announce();
+            retry.reset();
             Log.i(TAG, "Wi-Fi link listening");
         } catch (Exception e) {
             Log.w(TAG, "Could not start the Wi-Fi link: " + e.getMessage());
-            unbind();
+            WifiServer failed = server;
+            server = null;
+            boundAddress = null;
+            if (failed != null) {
+                Thread closer = new Thread(failed::stop, "crosspad-wifi-close");
+                closer.start();
+            }
+            scheduleRetry();
         }
     }
 
-    private synchronized void unbind() {
-        if (nsdRegistered) {
-            try {
-                nsd.unregisterService(registration);
-            } catch (RuntimeException e) {
-                Log.w(TAG, "Could not withdraw the Wi-Fi announcement");
-            }
-            nsdRegistered = false;
-        }
+    private synchronized void unbind(boolean releaseNow) {
+        cancelRetry();
+        withdrawAnnouncement();
+        closeServer(releaseNow);
+        wifiNetwork = null;
+        retry.reset();
+    }
+
+    private void closeServer(boolean releaseNow) {
         WifiServer current = server;
         server = null;
         boundAddress = null;
-        wifiNetwork = null;
-        if (current != null) {
-            current.stop();
-        }
         mouseQueue.clear();
-        main.post(input::onLinkLost);
+        if (current != null) {
+            // TLS close_notify is a network write; Android rejects it on the main thread.
+            Thread closer = new Thread(current::stop, "crosspad-wifi-close");
+            closer.start();
+        }
+        if (releaseNow) {
+            input.onLinkLost();
+        } else if (current != null) {
+            main.post(input::onLinkLost);
+        }
     }
 
     private void announce() {
+        withdrawAnnouncement();
         NsdServiceInfo info = new NsdServiceInfo();
         info.setServiceName(SERVICE_NAME);
         info.setServiceType(SERVICE_TYPE);
         info.setPort(WifiProtocol.PORT);
+        NsdManager.RegistrationListener listener = new NsdManager.RegistrationListener() {
+            @Override
+            public void onServiceRegistered(NsdServiceInfo serviceInfo) {
+            }
+
+            @Override
+            public void onRegistrationFailed(NsdServiceInfo serviceInfo, int errorCode) {
+                Log.w(TAG, "Could not announce the Wi-Fi link");
+            }
+
+            @Override
+            public void onServiceUnregistered(NsdServiceInfo serviceInfo) {
+            }
+
+            @Override
+            public void onUnregistrationFailed(NsdServiceInfo serviceInfo, int errorCode) {
+            }
+        };
+        announcement = listener;
         try {
-            nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration);
+            nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener);
         } catch (RuntimeException e) {
+            announcement = null;
             Log.w(TAG, "Could not announce the Wi-Fi link: " + e.getMessage());
+        }
+    }
+
+    /** Unregister the listener that was passed to registerService, even before the callback. */
+    private void withdrawAnnouncement() {
+        NsdManager.RegistrationListener listener = announcement;
+        announcement = null;
+        if (listener == null) {
+            return;
+        }
+        try {
+            nsd.unregisterService(listener);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not withdraw the Wi-Fi announcement");
+        }
+    }
+
+    private void scheduleRetry() {
+        if (!running || wifiNetwork == null) {
+            return;
+        }
+        main.removeCallbacks(retryBind);
+        main.postDelayed(retryBind, retry.nextDelayMs());
+    }
+
+    private void cancelRetry() {
+        main.removeCallbacks(retryBind);
+    }
+
+    private void retryIfStillUp() {
+        Network network = wifiNetwork;
+        if (running && network != null) {
+            // Binding opens a listening socket; keep that off the main thread.
+            Thread binder = new Thread(() -> bind(network), "crosspad-wifi-bind");
+            binder.start();
         }
     }
 
@@ -336,6 +385,19 @@ final class WifiLink {
         public void onBufferMillis(int millis) {
             int buffer = millis <= 0 ? DEFAULT_BUFFER_MS : millis;
             playout = new Playout(buffer * MS, CATCH_UP_SPACING, DELAY_WINDOW);
+        }
+
+        @Override
+        public void onAcceptEnded() {
+            main.post(() -> {
+                if (!running) {
+                    return;
+                }
+                synchronized (WifiLink.this) {
+                    closeServer(false);
+                    scheduleRetry();
+                }
+            });
         }
     }
 

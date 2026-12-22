@@ -1,5 +1,6 @@
 package app.crosspad.tablet;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -16,6 +17,8 @@ final class GestureMachine {
     static final int PAN_SWIPE_PX = 80;
     static final float TOUCHPAD_SCALE = 0.35f;
     static final int TAP_SLOP_PX = 8;
+    /** Speed is measured over this window so a rest before lift is not a fling. */
+    static final long FLING_WINDOW_NS = 50_000_000L;
 
     enum Kind {
         DOWN, MOVE, UP, LONG_PRESS, BACK, RESET
@@ -43,6 +46,18 @@ final class GestureMachine {
         }
     }
 
+    private static final class Sample {
+        final long nanos;
+        final float dx;
+        final float dy;
+
+        Sample(long nanos, float dx, float dy) {
+            this.nanos = nanos;
+            this.dx = dx;
+            this.dy = dy;
+        }
+    }
+
     private int buttons;
     private boolean fingerDown;
     private boolean scrolling;
@@ -51,9 +66,7 @@ final class GestureMachine {
     private float fingerY;
     private float lastCentreX = Float.NaN;
     private float lastCentreY = Float.NaN;
-    private long lastTouchNanos;
-    private float velX;
-    private float velY;
+    private final ArrayDeque<Sample> samples = new ArrayDeque<>();
     private int pendingWheel;
     private int pendingPan;
     private float pointerX;
@@ -66,14 +79,6 @@ final class GestureMachine {
     void setBounds(int width, int height) {
         this.width = Math.max(1, width);
         this.height = Math.max(1, height);
-    }
-
-    void setPointer(float x, float y) {
-        this.pointerX = x;
-        this.pointerY = y;
-        if (fingerDown && !scrolling && !touchpadFinger) {
-            // Drag follows the pointer; a resting click stays where it landed.
-        }
     }
 
     List<Action> mouse(byte[] report, float x, float y, long nowNanos) {
@@ -92,8 +97,11 @@ final class GestureMachine {
         boolean backWas = (buttons & BACK) != 0;
         boolean backNow = (next & BACK) != 0;
 
-        if (leftNow && !leftWas) {
+        if ((leftNow && !leftWas) || (rightNow && !rightWas) || (backNow && !backWas)) {
             liftScroll(actions);
+        }
+
+        if (leftNow && !leftWas) {
             downX = pointerX;
             downY = pointerY;
             fingerDown = true;
@@ -131,7 +139,6 @@ final class GestureMachine {
         }
 
         buttons = next;
-        lastTouchNanos = nowNanos;
         return actions;
     }
 
@@ -144,14 +151,15 @@ final class GestureMachine {
         boolean tip1 = (report[7] & 0x02) != 0;
         if (count == 0 || (!tip0 && !tip1)) {
             if (touchpadFinger) {
-                actions.add(new Action(Kind.UP, fingerX, fingerY, velX, velY, true));
+                float[] speed = velocity(nowNanos);
+                boolean fling = speed[0] != 0f || speed[1] != 0f;
+                actions.add(new Action(Kind.UP, fingerX, fingerY, speed[0], speed[1], fling));
                 touchpadFinger = false;
                 fingerDown = false;
             }
             lastCentreX = Float.NaN;
             lastCentreY = Float.NaN;
-            velX = 0;
-            velY = 0;
+            samples.clear();
             return actions;
         }
         float[] centre = centre(report, tip0, tip1);
@@ -163,7 +171,7 @@ final class GestureMachine {
             touchpadFinger = true;
             lastCentreX = centre[0];
             lastCentreY = centre[1];
-            lastTouchNanos = nowNanos;
+            samples.clear();
             actions.add(Action.at(Kind.DOWN, fingerX, fingerY));
             return actions;
         }
@@ -171,15 +179,15 @@ final class GestureMachine {
         float dy = (centre[1] - lastCentreY) * TOUCHPAD_SCALE;
         lastCentreX = centre[0];
         lastCentreY = centre[1];
-        long dt = Math.max(1, nowNanos - lastTouchNanos);
-        velX = dx * 1_000_000_000f / dt;
-        velY = dy * 1_000_000_000f / dt;
-        lastTouchNanos = nowNanos;
+        samples.add(new Sample(nowNanos, dx, dy));
+        prune(nowNanos);
         float nextX = fingerX + dx;
         float nextY = fingerY + dy;
         if (nextX < 0 || nextY < 0 || nextX > width - 1 || nextY > height - 1) {
+            float[] speed = velocity(nowNanos);
+            boolean fling = speed[0] != 0f || speed[1] != 0f;
             actions.add(new Action(Kind.UP, clamp(fingerX, 0, width - 1), clamp(fingerY, 0, height - 1),
-                    velX, velY, true));
+                    speed[0], speed[1], fling));
             fingerX = pointerX;
             fingerY = pointerY;
             actions.add(Action.at(Kind.DOWN, fingerX, fingerY));
@@ -189,6 +197,13 @@ final class GestureMachine {
         fingerX = clamp(nextX, 0, width - 1);
         fingerY = clamp(nextY, 0, height - 1);
         actions.add(Action.at(Kind.MOVE, fingerX, fingerY));
+        return actions;
+    }
+
+    /** Lifts a wheel finger that is still down after the last notch. */
+    List<Action> endScroll() {
+        List<Action> actions = new ArrayList<>();
+        liftScroll(actions);
         return actions;
     }
 
@@ -204,6 +219,7 @@ final class GestureMachine {
         pendingWheel = 0;
         pendingPan = 0;
         lastCentreX = Float.NaN;
+        samples.clear();
         return actions;
     }
 
@@ -217,6 +233,7 @@ final class GestureMachine {
         pendingWheel = 0;
         pendingPan = 0;
         lastCentreX = Float.NaN;
+        samples.clear();
         return actions;
     }
 
@@ -228,8 +245,8 @@ final class GestureMachine {
         if (pendingWheel == 0 && pendingPan == 0) {
             return;
         }
-        float swipeX = -Math.signum(pendingPan) * PAN_SWIPE_PX;
-        float swipeY = Math.signum(pendingWheel) * WHEEL_SWIPE_PX;
+        float swipeX = -pendingPan * PAN_SWIPE_PX;
+        float swipeY = pendingWheel * WHEEL_SWIPE_PX;
         pendingWheel = 0;
         pendingPan = 0;
         if (!scrolling) {
@@ -239,16 +256,47 @@ final class GestureMachine {
             scrolling = true;
             actions.add(Action.at(Kind.DOWN, fingerX, fingerY));
         }
-        fingerX = clamp(fingerX + swipeX, 0, width - 1);
-        fingerY = clamp(fingerY + swipeY, 0, height - 1);
-        actions.add(new Action(Kind.MOVE, fingerX, fingerY, swipeX, swipeY, true));
+        float nextX = fingerX + swipeX;
+        float nextY = fingerY + swipeY;
+        if (nextX < 0 || nextY < 0 || nextX > width - 1 || nextY > height - 1) {
+            actions.add(Action.at(Kind.UP, clamp(fingerX, 0, width - 1), clamp(fingerY, 0, height - 1)));
+            fingerX = pointerX;
+            fingerY = pointerY;
+            actions.add(Action.at(Kind.DOWN, fingerX, fingerY));
+            nextX = fingerX + swipeX;
+            nextY = fingerY + swipeY;
+        }
+        fingerX = clamp(nextX, 0, width - 1);
+        fingerY = clamp(nextY, 0, height - 1);
+        actions.add(Action.at(Kind.MOVE, fingerX, fingerY));
     }
 
     private void liftScroll(List<Action> actions) {
         if (scrolling) {
-            actions.add(new Action(Kind.UP, fingerX, fingerY, 0, 0, true));
+            actions.add(Action.at(Kind.UP, fingerX, fingerY));
             scrolling = false;
             fingerDown = false;
+        }
+    }
+
+    private float[] velocity(long nowNanos) {
+        prune(nowNanos);
+        if (samples.isEmpty()) {
+            return new float[] {0f, 0f};
+        }
+        float dx = 0f;
+        float dy = 0f;
+        for (Sample sample : samples) {
+            dx += sample.dx;
+            dy += sample.dy;
+        }
+        long dt = Math.max(1L, nowNanos - samples.peekFirst().nanos);
+        return new float[] {dx * 1_000_000_000f / dt, dy * 1_000_000_000f / dt};
+    }
+
+    private void prune(long nowNanos) {
+        while (!samples.isEmpty() && nowNanos - samples.peekFirst().nanos > FLING_WINDOW_NS) {
+            samples.removeFirst();
         }
     }
 

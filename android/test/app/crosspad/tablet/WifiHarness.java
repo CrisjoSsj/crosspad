@@ -189,14 +189,16 @@ public final class WifiHarness {
         @Override
         public void onCursor(boolean tabletHasCursor) {
             System.out.println("cursor " + (tabletHasCursor ? 1 : 0));
-            if (tabletHasCursor) {
-                pointer.parkAtCentre();
-            }
         }
 
         @Override
         public void onBufferMillis(int millis) {
             System.out.println("buffer " + millis);
+        }
+
+        @Override
+        public void onAcceptEnded() {
+            System.out.println("accept ended");
         }
     }
 }

@@ -69,7 +69,7 @@ final class KeyboardPlayer {
                     break;
                 case KEY_UP:
                     stopRepeat(action.usage);
-                    if (action.usage == 0x28 && !enterAsKey) {
+                    if ((action.usage == 0x28 || action.usage == 0x58) && !enterAsKey) {
                         break;
                     }
                     key(action.usage, action.modifiers, false);
@@ -108,7 +108,7 @@ final class KeyboardPlayer {
                     service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS);
                     break;
                 case ENTER:
-                    enter();
+                    enter(action.usage);
                     break;
                 case ARROW:
                     arrow(action.usage, action.modifiers);
@@ -121,7 +121,7 @@ final class KeyboardPlayer {
         }
     }
 
-    private void enter() {
+    private void enter(int usage) {
         InputMethod method = service.getInputMethod();
         EditorInfo info = method == null ? null : method.getCurrentInputEditorInfo();
         boolean started = method != null && method.getCurrentInputStarted();
@@ -134,8 +134,8 @@ final class KeyboardPlayer {
             }
         }
         enterAsKey = true;
-        key(0x28, 0, true);
-        startRepeat(0x28, 0);
+        key(usage, 0, true);
+        startRepeat(usage, 0);
     }
 
     private void arrow(int usage, int modifiers) {
@@ -240,47 +240,7 @@ final class KeyboardPlayer {
     }
 
     static int keyCode(int usage) {
-        switch (usage) {
-            case 0x28:
-                return KeyEvent.KEYCODE_ENTER;
-            case 0x29:
-                return KeyEvent.KEYCODE_ESCAPE;
-            case 0x2A:
-                return KeyEvent.KEYCODE_DEL;
-            case 0x2B:
-                return KeyEvent.KEYCODE_TAB;
-            case 0x2C:
-                return KeyEvent.KEYCODE_SPACE;
-            case 0x4A:
-                return KeyEvent.KEYCODE_MOVE_HOME;
-            case 0x4B:
-                return KeyEvent.KEYCODE_PAGE_UP;
-            case 0x4C:
-                return KeyEvent.KEYCODE_FORWARD_DEL;
-            case 0x4D:
-                return KeyEvent.KEYCODE_MOVE_END;
-            case 0x4E:
-                return KeyEvent.KEYCODE_PAGE_DOWN;
-            case 0x4F:
-                return KeyEvent.KEYCODE_DPAD_RIGHT;
-            case 0x50:
-                return KeyEvent.KEYCODE_DPAD_LEFT;
-            case 0x51:
-                return KeyEvent.KEYCODE_DPAD_DOWN;
-            case 0x52:
-                return KeyEvent.KEYCODE_DPAD_UP;
-            default:
-                if (usage >= 0x3A && usage <= 0x45) {
-                    return KeyEvent.KEYCODE_F1 + (usage - 0x3A);
-                }
-                if (usage >= 0x04 && usage <= 0x1D) {
-                    return KeyEvent.KEYCODE_A + (usage - 0x04);
-                }
-                if (usage >= 0x1E && usage <= 0x27) {
-                    return usage == 0x27 ? KeyEvent.KEYCODE_0 : KeyEvent.KEYCODE_1 + (usage - 0x1E);
-                }
-                return 0;
-        }
+        return HidKeys.keyCode(usage);
     }
 
     private static int meta(int modifiers) {

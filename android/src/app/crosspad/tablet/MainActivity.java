@@ -162,7 +162,7 @@ public final class MainActivity extends Activity {
                 Availability.isOn(this),
                 EdgeService.isRunning(),
                 AccessoryLink.isConnected(),
-                EdgeService.isAdbMacConnected());
+                EdgeService.isWifiMacConnected());
         stateView.setText(stateText(line));
 
         bindingSwitch = true;

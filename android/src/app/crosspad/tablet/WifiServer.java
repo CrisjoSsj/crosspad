@@ -1,0 +1,455 @@
+package app.crosspad.tablet;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+
+/**
+ * TLS server for Crosspad's Wi-Fi link. Android types stay outside: the caller supplies the
+ * listening socket, the HMAC prover, the certificate fingerprint and the frame listener.
+ */
+final class WifiServer {
+    interface Sockets {
+        ServerSocket open() throws IOException;
+    }
+
+    interface Keys {
+        boolean hasKey();
+
+        /** HMAC-SHA256 of the concatenated parts, or null when the tablet has no key. */
+        byte[] hmac(byte[]... parts);
+    }
+
+    interface Listener {
+        byte[] greeting();
+
+        void onLinked();
+
+        void onLost();
+
+        void onCommand(int command);
+
+        void onMouse(long sentMicros, byte[] report);
+
+        void onKeyboard(byte[] report);
+
+        void onTouchpad(byte[] report);
+
+        void onText(String text);
+
+        void onClipboard(String text);
+
+        void onHeartbeat(long sentMicros);
+
+        void onCursor(boolean tabletHasCursor);
+
+        void onBufferMillis(int millis);
+
+        /** The accept loop ended while the server was still supposed to be running. */
+        void onAcceptEnded();
+    }
+
+    private final Sockets sockets;
+    private final Keys keys;
+    private final byte[] fingerprint;
+    private final Listener listener;
+    private final int handshakeMs;
+    private final int silenceMs;
+    private final SecureRandom random = new SecureRandom();
+
+    private volatile boolean running;
+    private volatile ServerSocket server;
+    private volatile Session proven;
+    private final List<Session> unproven = new ArrayList<>();
+    private Thread acceptThread;
+    private Thread watchThread;
+
+    WifiServer(Sockets sockets, Keys keys, byte[] fingerprint, Listener listener) {
+        this(sockets, keys, fingerprint, listener, WifiProtocol.HANDSHAKE_MS, WifiProtocol.SILENCE_MS);
+    }
+
+    WifiServer(Sockets sockets, Keys keys, byte[] fingerprint, Listener listener,
+            int handshakeMs, int silenceMs) {
+        this.sockets = sockets;
+        this.keys = keys;
+        this.fingerprint = fingerprint.clone();
+        this.listener = listener;
+        this.handshakeMs = handshakeMs;
+        this.silenceMs = silenceMs;
+    }
+
+    synchronized void start() throws IOException {
+        if (running) {
+            return;
+        }
+        server = sockets.open();
+        running = true;
+        acceptThread = new Thread(this::acceptLoop, "crosspad-wifi-accept");
+        acceptThread.setDaemon(true);
+        acceptThread.start();
+        watchThread = new Thread(this::watchLoop, "crosspad-wifi-watch");
+        watchThread.setDaemon(true);
+        watchThread.start();
+    }
+
+    void send(byte[] frame) {
+        Session current = proven;
+        if (current != null) {
+            current.enqueue(frame);
+        }
+    }
+
+    boolean isConnected() {
+        Session current = proven;
+        return current != null && current.alive;
+    }
+
+    synchronized void stop() {
+        running = false;
+        ServerSocket current = server;
+        server = null;
+        if (current != null) {
+            closeQuietly(current);
+        }
+        Session client = proven;
+        proven = null;
+        if (client != null) {
+            client.close();
+        }
+        synchronized (unproven) {
+            for (Session session : unproven) {
+                session.close();
+            }
+            unproven.clear();
+        }
+        if (acceptThread != null) {
+            acceptThread.interrupt();
+        }
+        if (watchThread != null) {
+            watchThread.interrupt();
+        }
+    }
+
+    private void acceptLoop() {
+        while (running) {
+            Socket socket;
+            try {
+                socket = server.accept();
+            } catch (IOException e) {
+                if (running) {
+                    listener.onAcceptEnded();
+                }
+                return;
+            }
+            Session session = new Session(socket);
+            synchronized (unproven) {
+                if (unproven.size() >= WifiProtocol.MAX_UNPROVEN) {
+                    session.close();
+                    continue;
+                }
+                unproven.add(session);
+            }
+            Thread handshake = new Thread(() -> handshake(session), "crosspad-wifi-handshake");
+            handshake.setDaemon(true);
+            handshake.start();
+        }
+    }
+
+    private void handshake(Session session) {
+        try {
+            session.socket.setSoTimeout(handshakeMs);
+            if (session.socket instanceof SSLSocket) {
+                ((SSLSocket) session.socket).startHandshake();
+            }
+            byte[] tabletNonce = WifiProtocol.nonce(random);
+            boolean hasKey = keys.hasKey();
+            session.writeNow(WifiProtocol.hello(hasKey, tabletNonce));
+            if (!hasKey) {
+                session.close();
+                dropUnproven(session);
+                return;
+            }
+            byte[] macNonce = readFully(session.input, WifiProtocol.NONCE_SIZE);
+            byte[] macProof = readFully(session.input, WifiProtocol.PROOF_SIZE);
+            byte[] expected = keys.hmac(WifiProtocol.MAC_CONTEXT, tabletNonce, macNonce, fingerprint);
+            if (!WifiProtocol.sameProof(expected, macProof)) {
+                session.close();
+                dropUnproven(session);
+                return;
+            }
+            byte[] tabletProof = keys.hmac(WifiProtocol.TABLET_CONTEXT, tabletNonce, macNonce, fingerprint);
+            session.writeNow(tabletProof);
+            // Greeting first: send() must not see this session until PNT1 is on the wire.
+            session.writeNow(listener.greeting());
+            session.socket.setSoTimeout(0);
+            becomeProven(session);
+            listener.onLinked();
+            readFrames(session);
+        } catch (IOException e) {
+            closeFailedHandshake(session);
+        } catch (RuntimeException e) {
+            // Keystore code can throw ProviderException; that must not kill the accessibility service.
+            System.err.println("Wi-Fi handshake failed: " + e.getClass().getName());
+            closeFailedHandshake(session);
+        }
+    }
+
+    private void closeFailedHandshake(Session session) {
+        session.close();
+        dropUnproven(session);
+        if (proven == session) {
+            lose(session);
+        }
+    }
+
+    private void becomeProven(Session session) {
+        dropUnproven(session);
+        Session previous;
+        synchronized (this) {
+            previous = proven;
+            proven = session;
+            session.alive = true;
+            session.lastHeard = System.nanoTime();
+            session.startWriter();
+        }
+        if (previous != null && previous != session) {
+            previous.close();
+            listener.onLost();
+        }
+    }
+
+    private void readFrames(Session session) throws IOException {
+        WifiFrames decoder = new WifiFrames();
+        byte[] buffer = new byte[4096];
+        int read;
+        while (session.alive && (read = session.input.read(buffer)) != -1) {
+            session.lastHeard = System.nanoTime();
+            List<WifiFrames.Frame> frames;
+            try {
+                frames = decoder.feed(buffer, 0, read);
+            } catch (IOException e) {
+                session.close();
+                lose(session);
+                return;
+            }
+            for (WifiFrames.Frame frame : frames) {
+                dispatch(session, frame);
+            }
+        }
+        session.close();
+        lose(session);
+    }
+
+    private void dispatch(Session session, WifiFrames.Frame frame) throws IOException {
+        switch (frame.type) {
+            case WifiFrames.TYPE_COMMAND:
+                int command = frame.payload[0] & 0xFF;
+                if (command == EdgeEvents.COMMAND_HELLO) {
+                    session.enqueue(listener.greeting());
+                } else {
+                    listener.onCommand(command);
+                }
+                break;
+            case WifiFrames.TYPE_MOUSE:
+                listener.onMouse(frame.sentMicros, slice(frame.payload, 8, 13));
+                break;
+            case WifiFrames.TYPE_KEYBOARD:
+                listener.onKeyboard(frame.payload);
+                break;
+            case WifiFrames.TYPE_TOUCHPAD:
+                listener.onTouchpad(frame.payload);
+                break;
+            case WifiFrames.TYPE_TEXT:
+                listener.onText(WifiFrames.utf8(frame.payload));
+                break;
+            case WifiFrames.TYPE_CLIPBOARD:
+                listener.onClipboard(WifiFrames.utf8(frame.payload));
+                break;
+            case WifiFrames.TYPE_HEARTBEAT:
+                listener.onHeartbeat(frame.sentMicros);
+                break;
+            case WifiFrames.TYPE_CURSOR:
+                listener.onCursor(frame.payload[0] == 1);
+                break;
+            case WifiFrames.TYPE_BUFFER:
+                listener.onBufferMillis(frame.bufferMillis);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void lose(Session session) {
+        boolean ours;
+        synchronized (this) {
+            ours = proven == session;
+            if (ours) {
+                proven = null;
+            }
+        }
+        if (ours) {
+            listener.onLost();
+        }
+    }
+
+    private void dropUnproven(Session session) {
+        synchronized (unproven) {
+            unproven.remove(session);
+        }
+    }
+
+    private void watchLoop() {
+        while (running) {
+            long now = System.nanoTime();
+            Session current = proven;
+            if (current != null && current.alive
+                    && now - current.lastHeard > silenceMs * 1_000_000L) {
+                current.close();
+                lose(current);
+            }
+            synchronized (unproven) {
+                Iterator<Session> iterator = unproven.iterator();
+                while (iterator.hasNext()) {
+                    Session session = iterator.next();
+                    if (!session.alive || now - session.started > handshakeMs * 1_000_000L) {
+                        session.close();
+                        iterator.remove();
+                    }
+                }
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    private static byte[] readFully(InputStream input, int size) throws IOException {
+        byte[] data = new byte[size];
+        int offset = 0;
+        while (offset < size) {
+            int read = input.read(data, offset, size - offset);
+            if (read < 0) {
+                throw new IOException("Handshake ended early");
+            }
+            offset += read;
+        }
+        return data;
+    }
+
+    private static byte[] slice(byte[] payload, int from, int to) {
+        byte[] out = new byte[to - from];
+        System.arraycopy(payload, from, out, 0, out.length);
+        return out;
+    }
+
+    private static void closeQuietly(ServerSocket socket) {
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+            // Stopping: the accept loop is meant to end.
+        }
+    }
+
+    private static final class Session {
+        final Socket socket;
+        final InputStream input;
+        final OutputStream output;
+        final long started = System.nanoTime();
+        final ConcurrentLinkedQueue<byte[]> writes = new ConcurrentLinkedQueue<>();
+        volatile boolean alive = true;
+        volatile long lastHeard = started;
+        Thread writer;
+
+        Session(Socket socket) {
+            this.socket = socket;
+            InputStream in;
+            OutputStream out;
+            try {
+                in = socket.getInputStream();
+                out = socket.getOutputStream();
+            } catch (IOException e) {
+                in = new InputStream() {
+                    @Override
+                    public int read() {
+                        return -1;
+                    }
+                };
+                out = new OutputStream() {
+                    @Override
+                    public void write(int b) {
+                    }
+                };
+                alive = false;
+            }
+            this.input = in;
+            this.output = out;
+        }
+
+        void startWriter() {
+            writer = new Thread(this::writeLoop, "crosspad-wifi-write");
+            writer.setDaemon(true);
+            writer.start();
+        }
+
+        void enqueue(byte[] frame) {
+            if (!alive) {
+                return;
+            }
+            writes.add(frame);
+            synchronized (writes) {
+                writes.notifyAll();
+            }
+        }
+
+        void writeNow(byte[] frame) throws IOException {
+            synchronized (output) {
+                output.write(frame);
+                output.flush();
+            }
+        }
+
+        private void writeLoop() {
+            try {
+                while (alive) {
+                    byte[] frame = writes.poll();
+                    if (frame == null) {
+                        synchronized (writes) {
+                            if (writes.isEmpty() && alive) {
+                                writes.wait(200);
+                            }
+                        }
+                        continue;
+                    }
+                    writeNow(frame);
+                }
+            } catch (IOException | InterruptedException e) {
+                close();
+            }
+        }
+
+        void close() {
+            alive = false;
+            synchronized (writes) {
+                writes.notifyAll();
+            }
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+                // The peer already left.
+            }
+        }
+    }
+}

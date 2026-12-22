@@ -6,7 +6,7 @@ public final class LinkStatusTest {
 
     public static void main(String[] args) {
         cableBeatsWifi();
-        wifiWhenOnlyAdbIsUp();
+        wifiWhenOnlyWifiIsUp();
         waitingWhenNeitherLinkIsUp();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
@@ -18,11 +18,11 @@ public final class LinkStatusTest {
     /** Decision table: USB wins when both links are up, matching the Mac's own preference. */
     private static void cableBeatsWifi() {
         check("usb only", LinkStatus.of(true, false), LinkStatus.CABLE);
-        check("usb and adb", LinkStatus.of(true, true), LinkStatus.CABLE);
+        check("usb and wifi", LinkStatus.of(true, true), LinkStatus.CABLE);
     }
 
-    private static void wifiWhenOnlyAdbIsUp() {
-        check("adb only", LinkStatus.of(false, true), LinkStatus.WIFI);
+    private static void wifiWhenOnlyWifiIsUp() {
+        check("wifi only", LinkStatus.of(false, true), LinkStatus.WIFI);
     }
 
     private static void waitingWhenNeitherLinkIsUp() {

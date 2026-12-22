@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Crosspad</string>
     <string name="service_label">Crosspad: regreso del cursor a la Mac</string>
-    <string name="service_description">Detecta cuando el cursor del mouse llega al borde de la pantalla junto a la Mac y avisa a tu Mac para que el cursor vuelva a ella. Cuando el cursor se queda en el borde inferior, desliza hacia arriba para mostrar el dock. No lee ni guarda el contenido de la pantalla.</string>
+    <string name="service_description">Detecta cuando el cursor del mouse llega al borde de la pantalla junto a la Mac y avisa a tu Mac para que el cursor vuelva a ella. Cuando el cursor se queda en el borde inferior, desliza hacia arriba para mostrar el dock. Por Wi-Fi, Crosspad puede escribir en el campo enfocado y no lo lee. No lee ni guarda el contenido de la pantalla.</string>
     <string name="tile_connected">Conectada a la Mac</string>
     <string name="tile_waiting">Esperando a la Mac</string>
     <string name="tile_off">Desactivado</string>

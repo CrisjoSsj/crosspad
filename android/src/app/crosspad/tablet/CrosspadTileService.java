@@ -140,7 +140,7 @@ public final class CrosspadTileService extends TileService {
             tile.setSubtitle(getString(turningOn
                     ? R.string.tile_turning_on
                     : R.string.tile_need_accessibility));
-        } else if (AccessoryLink.isConnected() || EdgeService.isAdbMacConnected()) {
+        } else if (AccessoryLink.isConnected() || EdgeService.isWifiMacConnected()) {
             tile.setState(Tile.STATE_ACTIVE);
             tile.setSubtitle(getString(R.string.tile_connected));
         } else {

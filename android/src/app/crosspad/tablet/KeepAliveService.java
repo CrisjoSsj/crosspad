@@ -147,7 +147,7 @@ public final class KeepAliveService extends Service {
     }
 
     private Notification buildNotification() {
-        int status = LinkStatus.of(AccessoryLink.isConnected(), EdgeService.isAdbMacConnected());
+        int status = LinkStatus.of(AccessoryLink.isConnected(), EdgeService.isWifiMacConnected());
         int text;
         if (status == LinkStatus.CABLE) {
             text = R.string.notification_cable;

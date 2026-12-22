@@ -39,6 +39,8 @@ public final class EdgeService extends AccessibilityService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private EdgeLink link;
+    private WifiLink wifiLink;
+    private WifiInput wifiInput;
     private EdgeLineView line;
     private WindowManager.LayoutParams lineParams;
     private DockStripView dockStrip;
@@ -47,9 +49,19 @@ public final class EdgeService extends AccessibilityService {
         return running != null;
     }
 
-    static boolean isAdbMacConnected() {
+    static boolean isAdbLinkConnected() {
         EdgeService service = running;
         return service != null && service.link != null && service.link.isConnected();
+    }
+
+    static boolean isOwnWifiLinkConnected() {
+        EdgeService service = running;
+        return service != null && service.wifiLink != null && service.wifiLink.isConnected();
+    }
+
+    /** The home screen and the tile call either helper link Wi-Fi. */
+    static boolean isWifiMacConnected() {
+        return isAdbLinkConnected() || isOwnWifiLinkConnected();
     }
 
     static void sendOnAdbLink(byte[] frame) {
@@ -57,6 +69,18 @@ public final class EdgeService extends AccessibilityService {
         if (service != null && service.link != null) {
             service.link.send(frame);
         }
+    }
+
+    static void sendOnOwnWifiLink(byte[] frame) {
+        EdgeService service = running;
+        if (service != null && service.wifiLink != null) {
+            service.wifiLink.send(frame);
+        }
+    }
+
+    static void sendOnHelperLinks(byte[] frame) {
+        sendOnAdbLink(frame);
+        sendOnOwnWifiLink(frame);
     }
 
     /** Moves the return strip on the main thread; a no-op when the service is down or already there. */
@@ -79,15 +103,18 @@ public final class EdgeService extends AccessibilityService {
     protected void onServiceConnected() {
         // USB commands and the tile can arrive while the overlays are still being attached.
         running = this;
+        // A previous process may have died while the on-screen keyboard was hidden.
+        getSoftKeyboardController().setShowMode(SHOW_MODE_AUTO);
         AccessoryLink.reopenAttached(this);
         link = new EdgeLink(this, command -> mainHandler.post(() -> onCommand(command)));
         try {
             link.start();
         } catch (IOException e) {
-            // The adb socket is only for Wi-Fi; the USB accessory link still works without it.
+            // The adb socket is only for developer Wi-Fi; USB and Crosspad's own Wi-Fi still work.
             Log.e(TAG, "Could not open the adb edge socket", e);
             link = null;
         }
+        startOwnWifiLink();
         syncOverlays();
         Availability.publish(this);
         KeepAliveService.sync(this);
@@ -108,9 +135,8 @@ public final class EdgeService extends AccessibilityService {
         if (!Availability.isOn(this)) {
             return;
         }
-        if (link != null) {
-            link.send(frame);
-        }
+        sendOnAdbLink(frame);
+        sendOnOwnWifiLink(frame);
         AccessoryLink.send(frame);
     }
 
@@ -147,6 +173,14 @@ public final class EdgeService extends AccessibilityService {
             link.stop();
             link = null;
         }
+        if (wifiLink != null) {
+            wifiLink.stop();
+            wifiLink = null;
+        }
+        if (wifiInput != null) {
+            wifiInput.onLinkLost();
+            wifiInput = null;
+        }
         Availability.publish(this);
         CrosspadTileService.refresh(this);
     }
@@ -157,6 +191,9 @@ public final class EdgeService extends AccessibilityService {
         } else {
             detachOverlays();
         }
+        if (wifiInput != null) {
+            wifiInput.onAvailabilityChanged();
+        }
     }
 
     private void attachOverlays() {
@@ -164,11 +201,22 @@ public final class EdgeService extends AccessibilityService {
             return;
         }
         WindowManager windowManager = getSystemService(WindowManager.class);
-        line = new EdgeLineView(this, (type, yFraction) -> sendToMac(EdgeEvents.encode(type, yFraction)));
+        line = new EdgeLineView(this, (type, yFraction) -> {
+            // Our own overlay pointer reports the strip; a stray hover must not double-fire.
+            if (wifiInput != null && wifiInput.tabletHasCursor()) {
+                return;
+            }
+            sendToMac(EdgeEvents.encode(type, yFraction));
+        });
         lineParams = stripLayout(1, WindowManager.LayoutParams.MATCH_PARENT,
                 ReturnEdge.gravity(this), "CrosspadEdge");
         windowManager.addView(line, lineParams);
-        dockStrip = new DockStripView(this, this::showDock);
+        dockStrip = new DockStripView(this, rawX -> {
+            if (wifiInput != null && wifiInput.tabletHasCursor()) {
+                return;
+            }
+            showDock(rawX);
+        });
         windowManager.addView(dockStrip, stripLayout(WindowManager.LayoutParams.MATCH_PARENT, 1,
                 Gravity.LEFT | Gravity.BOTTOM, "CrosspadDock"));
     }
@@ -213,6 +261,9 @@ public final class EdgeService extends AccessibilityService {
             case EdgeEvents.COMMAND_STRIP_LEFT:
             case EdgeEvents.COMMAND_STRIP_RIGHT:
                 ReturnEdge.applyCommand(this, command);
+                if (wifiInput != null) {
+                    wifiInput.onDisplayChanged();
+                }
                 break;
             case EdgeEvents.COMMAND_GOODBYE:
                 // USB goodbye is handled on the accessory link; ignore a stray copy here.
@@ -220,6 +271,53 @@ public final class EdgeService extends AccessibilityService {
             default:
                 Log.w(TAG, "Unknown command from the Mac: " + command);
                 break;
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (wifiInput != null) {
+            wifiInput.onDisplayChanged();
+        }
+        moveReturnStripIfNeeded();
+    }
+
+    private void startOwnWifiLink() {
+        try {
+            wifiInput = new WifiInput(this, mainHandler, new WifiInput.Host() {
+                @Override
+                public void sendToMac(byte[] frame) {
+                    EdgeService.this.sendToMac(frame);
+                }
+
+                @Override
+                public void showDock(float rawX) {
+                    EdgeService.this.showDock(rawX);
+                }
+
+                @Override
+                public boolean switchedOn() {
+                    return Availability.isOn(EdgeService.this);
+                }
+            });
+            wifiLink = new WifiLink(this, mainHandler, wifiInput, new WifiLink.Host() {
+                @Override
+                public void onCommand(int command) {
+                    mainHandler.post(() -> EdgeService.this.onCommand(command));
+                }
+
+                @Override
+                public byte[] greeting() {
+                    return Availability.greeting(EdgeService.this);
+                }
+            });
+            wifiLink.start();
+        } catch (RuntimeException e) {
+            // USB and adb must keep working if the Wi-Fi link cannot start.
+            Log.e(TAG, "Could not start Crosspad's Wi-Fi link", e);
+            wifiLink = null;
+            wifiInput = null;
         }
     }
 

@@ -48,12 +48,40 @@ final class TabletKeys {
     }
 
     static synchronized byte[] answer(Context context, byte[] nonce) {
-        Context app = context.getApplicationContext();
-        byte[] fromKeystore = proveWithKeystore(nonce);
-        if (fromKeystore != null) {
-            return TabletAuth.encodeProof(fromKeystore);
+        byte[] proof = hmac(context, CONTEXT, nonce);
+        if (proof == null) {
+            return TabletAuth.encodeNoKey();
         }
-        return TabletAuth.answer(readFallback(app), nonce);
+        return TabletAuth.encodeProof(proof);
+    }
+
+    static synchronized boolean hasKey(Context context) {
+        if (keystoreHmacKey() != null) {
+            return true;
+        }
+        byte[] fallback = readFallback(context.getApplicationContext());
+        boolean present = fallback != null;
+        if (fallback != null) {
+            Arrays.fill(fallback, (byte) 0);
+        }
+        return present;
+    }
+
+    /** HMAC-SHA256 of the concatenated parts with the pairing key; null when there is no key. */
+    static synchronized byte[] hmac(Context context, byte[]... parts) {
+        byte[] fromKeystore = hmacWithKeystore(parts);
+        if (fromKeystore != null) {
+            return fromKeystore;
+        }
+        byte[] key = readFallback(context.getApplicationContext());
+        if (key == null) {
+            return null;
+        }
+        try {
+            return WifiProtocol.hmac(key, parts);
+        } finally {
+            Arrays.fill(key, (byte) 0);
+        }
     }
 
     private static boolean importIntoKeystore(byte[] key) {
@@ -80,20 +108,29 @@ final class TabletKeys {
         }
     }
 
-    private static byte[] proveWithKeystore(byte[] nonce) {
+    private static SecretKey keystoreHmacKey() {
         try {
             KeyStore store = KeyStore.getInstance(KEYSTORE);
             store.load(null);
-            SecretKey stored = (SecretKey) store.getKey(ALIAS, null);
+            return (SecretKey) store.getKey(ALIAS, null);
+        } catch (GeneralSecurityException | IOException e) {
+            return null;
+        }
+    }
+
+    private static byte[] hmacWithKeystore(byte[]... parts) {
+        try {
+            SecretKey stored = keystoreHmacKey();
             if (stored == null) {
                 return null;
             }
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(stored);
-            mac.update(CONTEXT);
-            mac.update(nonce);
+            for (byte[] part : parts) {
+                mac.update(part);
+            }
             return mac.doFinal();
-        } catch (GeneralSecurityException | IOException e) {
+        } catch (GeneralSecurityException e) {
             Log.w(TAG, "Keystore proof failed");
             return null;
         }

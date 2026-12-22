@@ -89,34 +89,45 @@ final class TabletWifiConnection: TabletConnection, @unchecked Sendable {
     /// Blocking: TLS, proofs and the helper greeting. Call off the main thread.
     /// `TabletKeyStore.load()` belongs to the caller, also off the main thread.
     func start(
+        timeout: TimeInterval? = nil,
         onEvent: @escaping @Sendable (HelperEvent) -> Void,
         onLost: @escaping @Sendable (String) -> Void
     ) throws {
         let wait = DispatchSemaphore(value: 0)
+        var refused: TabletWifiError?
         queue.sync {
+            if stopping || closed {
+                refused = .noTablet
+                return
+            }
             eventHandler = onEvent
             lostHandler = onLost
             startWait = wait
             bufferingStartEvents = true
         }
+        if let refused {
+            throw refused
+        }
         queue.async { [self] in
             begin()
         }
-        let timeout = TabletWifiAuth.handshakeTimeout + Self.greetingTimeout + 1
-        if wait.wait(timeout: .now() + timeout) == .timedOut {
+        let limit = timeout ?? (TabletWifiAuth.handshakeTimeout + Self.greetingTimeout + 1)
+        if wait.wait(timeout: .now() + limit) == .timedOut {
             queue.sync { failStart(.helperNotAnswering) }
             throw TabletWifiError.helperNotAnswering
         }
-        let outcome = queue.sync { () -> (TabletWifiError?, [HelperEvent]) in
-            let events = pendingEvents
-            pendingEvents = []
-            bufferingStartEvents = false
-            return (startError, events)
-        }
-        if let error = outcome.0 {
+        let error = queue.sync { startError }
+        if let error {
             throw error
         }
-        outcome.1.forEach(onEvent)
+        // Deliver on the same queue that receives helper events, then open direct delivery,
+        // so a switched-off that arrives now cannot overtake the greeting.
+        queue.sync {
+            let events = pendingEvents
+            pendingEvents = []
+            events.forEach { eventHandler?($0) }
+            bufferingStartEvents = false
+        }
     }
 
     func sendMouse(dx: Int, dy: Int, wheel: Int, pan: Int, buttons: MouseButtons) {
@@ -222,22 +233,34 @@ final class TabletWifiConnection: TabletConnection, @unchecked Sendable {
             stopping = true
             lostHandler = nil
             cancelTimers()
+            if startWait != nil, !trusted {
+                failStart(startError ?? .noTablet)
+                done.signal()
+                return
+            }
             if trusted, !closed {
                 enqueue(.tabletHasCursor(false))
                 enqueue(.keyboard(HIDKeyboard.releasedReport))
                 enqueue(.mouse(sentMicros: Self.nowMicros(), report: [0, 0, 0, 0, 0]))
                 pump()
+                queue.asyncAfter(deadline: .now() + Self.releaseTimeout) { [self] in
+                    finish()
+                    done.signal()
+                }
+                return
             }
-            queue.asyncAfter(deadline: .now() + Self.releaseTimeout) { [self] in
-                finish()
-                done.signal()
-            }
+            finish()
+            done.signal()
         }
         _ = done.wait(timeout: .now() + Self.releaseTimeout + 0.3)
     }
 
     private func begin() {
-        guard !started, let connection else { return }
+        guard !started else { return }
+        guard !stopping, !closed, let connection else {
+            failStart(.noTablet)
+            return
+        }
         started = true
         connection.stateUpdateHandler = { [weak self] state in
             self?.handle(state)

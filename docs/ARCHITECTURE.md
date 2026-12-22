@@ -53,7 +53,7 @@ If the tablet is already in accessory mode but the helper does not answer (its a
 
 ### Crosspad's own Wi-Fi link (no developer options)
 
-The helper listens on TCP port 47812, on the address of the tablet's Wi-Fi network only, while its accessibility service runs. It announces `_crosspad-tablet._tcp` with the generic name `Crosspad` and no TXT data. The Mac connects to the announced address, or to the last one that worked when the network blocks mDNS. Android gives an app no virtual mouse without adb, so the helper draws the pointer in an accessibility overlay and turns what it receives into gestures, global actions and text.
+The helper listens on TCP port 47812, on the address of the tablet's Wi-Fi network only, while its accessibility service runs. It announces `_crosspad-tablet._tcp` with the generic name `Crosspad` and no TXT data. The Mac tries the last address that worked first, with about 1.5 s to become trusted, then up to four announced helpers, and gives the whole search about 8 s. Switching the link off cancels that search, including a handshake still in progress. Android gives an app no virtual mouse without adb, so the helper draws the pointer in an accessibility overlay and turns what it receives into gestures, global actions and text.
 
 **Channel.** TLS 1.3. The tablet presents a self-signed P-256 certificate kept in the Android Keystore; the Mac does not ask the system to trust it, and reads its SHA-256 fingerprint (of the DER bytes) for the proofs below. Then, before anything else:
 

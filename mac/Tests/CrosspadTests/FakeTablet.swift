@@ -11,6 +11,12 @@ final class FakeTablet: @unchecked Sendable {
         case noKey
         case silentAfterGreeting
         case dropWhenCursorArrives
+        /// TLS comes up, then the helper never speaks.
+        case silentHandshake
+        /// Holds the tablet proof so a cancel can land in the middle of the handshake.
+        case holdProof
+        /// Greeting, then switched off, so a stale accepting must not arrive afterwards.
+        case switchedOffAfterGreeting
     }
 
     private let queue = DispatchQueue(label: "app.crosspad.tablet.fake")
@@ -19,15 +25,13 @@ final class FakeTablet: @unchecked Sendable {
     private let key: [UInt8]
     private let script: Script
     private var listener: NWListener?
-    private var connection: NWConnection?
-    private var decoder = TabletWifiFrameDecoder()
-    private var handshakeBuffer: [UInt8] = []
+    private var sessions: [Session] = []
+    private var proven: Session?
     private var tabletNonce = (0x20..<0x40).map { UInt8($0) }
-    private var proven = false
+    private var proofHold = DispatchSemaphore(value: 0)
 
     private(set) var port: UInt16 = 0
     private(set) var received: [TabletWifiMessage] = []
-    private(set) var handshakeBytes = 0
 
     init(identity: SecIdentity, fingerprint: [UInt8], key: [UInt8], script: Script) {
         self.identity = identity
@@ -72,18 +76,24 @@ final class FakeTablet: @unchecked Sendable {
 
     func stop() {
         queue.sync {
-            connection?.cancel()
+            sessions.forEach { $0.connection.cancel() }
             listener?.cancel()
-            connection = nil
+            sessions = []
+            proven = nil
             listener = nil
         }
     }
 
     func dropConnection() {
         queue.sync {
-            connection?.cancel()
-            connection = nil
+            proven?.connection.cancel()
+            proven = nil
         }
+    }
+
+    /// Lets a held tablet proof go out, so a late handshake can still finish if the Mac did not cancel.
+    func releaseProof() {
+        proofHold.signal()
     }
 
     func snapshot() -> [TabletWifiMessage] {
@@ -91,109 +101,155 @@ final class FakeTablet: @unchecked Sendable {
     }
 
     func handshakeByteCount() -> Int {
-        queue.sync { handshakeBytes }
+        queue.sync { sessions.reduce(0) { $0 + $1.handshakeBytes } }
+    }
+
+    func provenCount() -> Int {
+        queue.sync { proven == nil ? 0 : 1 }
     }
 
     private func accept(_ connection: NWConnection) {
-        self.connection?.cancel()
-        self.connection = connection
-        decoder = TabletWifiFrameDecoder()
-        handshakeBuffer = []
-        proven = false
+        let session = Session(connection: connection)
+        sessions.append(session)
         connection.stateUpdateHandler = { [weak self] state in
             if case .ready = state {
-                self?.sendHello()
-                self?.receive()
+                self?.sendHello(session)
+                self?.receive(session)
             }
         }
         connection.start(queue: queue)
     }
 
-    private func sendHello() {
+    private func sendHello(_ session: Session) {
+        if script == .silentHandshake { return }
         if script == .noKey {
-            sendRaw(Array("CPW1".utf8) + [0] + tabletNonce)
-            queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                self?.connection?.cancel()
+            sendRaw(session, Array("CPW1".utf8) + [0] + tabletNonce)
+            queue.asyncAfter(deadline: .now() + 0.05) {
+                session.connection.cancel()
             }
             return
         }
-        sendRaw(Array("CPW1".utf8) + [1] + tabletNonce)
+        sendRaw(session, Array("CPW1".utf8) + [1] + tabletNonce)
     }
 
-    private func receive() {
-        connection?.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] content, _, isComplete, error in
+    private func receive(_ session: Session) {
+        session.connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] content, _, isComplete, error in
             guard let self else { return }
             if let content, !content.isEmpty {
-                self.handle(Array(content))
+                self.handle(session, Array(content))
             }
-            if isComplete || error != nil { return }
-            self.receive()
+            if isComplete || error != nil {
+                session.closed = true
+                return
+            }
+            self.receive(session)
         }
     }
 
-    private func handle(_ bytes: [UInt8]) {
-        if !proven {
-            handshakeBytes += bytes.count
-            handshakeBuffer.append(contentsOf: bytes)
-            guard handshakeBuffer.count >= 64 else { return }
-            let macNonce = Array(handshakeBuffer.prefix(32))
-            let macProof = Array(handshakeBuffer[32..<64])
-            let rest = Array(handshakeBuffer.dropFirst(64))
-            handshakeBuffer = []
+    private func handle(_ session: Session, _ bytes: [UInt8]) {
+        if !session.proven {
+            session.handshakeBytes += bytes.count
+            session.handshakeBuffer.append(contentsOf: bytes)
+            guard session.handshakeBuffer.count >= 64 else { return }
+            let macNonce = Array(session.handshakeBuffer.prefix(32))
+            let macProof = Array(session.handshakeBuffer[32..<64])
+            let rest = Array(session.handshakeBuffer.dropFirst(64))
+            session.handshakeBuffer = []
             let expected = TabletWifiAuth.macProof(
                 key: key, tabletNonce: tabletNonce, macNonce: macNonce, fingerprint: fingerprint)
             guard macProof == expected else {
-                connection?.cancel()
+                session.connection.cancel()
                 return
             }
             if script == .wrongProof {
-                sendRaw([UInt8](repeating: 0x11, count: 32))
+                sendRaw(session, [UInt8](repeating: 0x11, count: 32))
                 return
             }
-            sendRaw(TabletWifiAuth.tabletProof(
-                key: key, tabletNonce: tabletNonce, macNonce: macNonce, fingerprint: fingerprint))
-            proven = true
-            sendGreeting()
-            if !rest.isEmpty {
-                handleFrames(rest)
+            if script == .holdProof, session === sessions.first {
+                session.pendingProof = (macNonce, rest)
+                DispatchQueue.global().async { [weak self] in
+                    guard let self else { return }
+                    self.proofHold.wait()
+                    self.queue.async { [weak self] in
+                        self?.finishProof(session)
+                    }
+                }
+                return
             }
+            finishProof(session, macNonce: macNonce, rest: rest)
             return
         }
-        handleFrames(bytes)
+        handleFrames(session, bytes)
     }
 
-    private func handleFrames(_ bytes: [UInt8]) {
-        guard let messages = try? decoder.feed(bytes) else {
-            connection?.cancel()
+    private func finishProof(_ session: Session) {
+        guard let pending = session.pendingProof else { return }
+        session.pendingProof = nil
+        finishProof(session, macNonce: pending.macNonce, rest: pending.rest)
+    }
+
+    private func finishProof(_ session: Session, macNonce: [UInt8], rest: [UInt8]) {
+        guard !session.closed else { return }
+        sendRaw(session, TabletWifiAuth.tabletProof(
+            key: key, tabletNonce: tabletNonce, macNonce: macNonce, fingerprint: fingerprint))
+        session.proven = true
+        proven?.connection.cancel()
+        proven = session
+        sendGreeting(session)
+        if !rest.isEmpty {
+            handleFrames(session, rest)
+        }
+    }
+
+    private func handleFrames(_ session: Session, _ bytes: [UInt8]) {
+        guard let messages = try? session.decoder.feed(bytes) else {
+            session.connection.cancel()
             return
         }
         for message in messages {
             received.append(message)
-            act(on: message)
+            act(session, on: message)
         }
     }
 
-    private func act(on message: TabletWifiMessage) {
+    private func act(_ session: Session, on message: TabletWifiMessage) {
         switch message {
         case .command(.hello):
             if script != .silentAfterGreeting {
-                sendGreeting()
+                sendGreeting(session)
             }
         case .tabletHasCursor(true):
             if script == .dropWhenCursorArrives {
-                connection?.cancel()
+                session.connection.cancel()
             }
         default:
             break
         }
     }
 
-    private func sendGreeting() {
-        sendRaw(Array("PNT1".utf8) + [4, 0, 1])
+    private func sendGreeting(_ session: Session) {
+        sendRaw(session, Array("PNT1".utf8) + [4, 0, 1])
+        if script == .switchedOffAfterGreeting {
+            sendRaw(session, [4, 0, 0])
+        }
     }
 
-    private func sendRaw(_ bytes: [UInt8]) {
-        connection?.send(content: Data(bytes), completion: .contentProcessed { _ in })
+    private func sendRaw(_ session: Session, _ bytes: [UInt8]) {
+        session.connection.send(content: Data(bytes), completion: .contentProcessed { _ in })
+    }
+}
+
+private final class Session: @unchecked Sendable {
+    let connection: NWConnection
+    var decoder = TabletWifiFrameDecoder()
+    var handshakeBuffer: [UInt8] = []
+    var handshakeBytes = 0
+    var proven = false
+    var closed = false
+    var pendingProof: (macNonce: [UInt8], rest: [UInt8])?
+
+    init(connection: NWConnection) {
+        self.connection = connection
     }
 }
 

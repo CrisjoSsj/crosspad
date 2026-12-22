@@ -21,6 +21,9 @@ final class TabletConnector {
     private var pendingLoss = PendingLinkLoss()
     private var reconnectTask: Task<Void, Never>?
     private var cableWatchTask: Task<Void, Never>?
+    private var connectTask: Task<Void, Never>?
+    /// In-flight Wi-Fi search; `stopLink` cancels the browse and the connection being opened.
+    private var wifiAttempt: TabletWifiAttempt?
 
     var onConnected: ((TabletConnection, Int) -> Void)?
     var onFailed: ((Error, Int) -> Void)?
@@ -66,7 +69,9 @@ final class TabletConnector {
         let lastTabletWifiHost = preferences.lastTabletWifiHost
         let smoothness = preferences.wifiSmoothness
         let mode = preferences.linkMode
-        Task.detached { [weak self] in
+        let wifiAttempt = TabletWifiAttempt()
+        self.wifiAttempt = wifiAttempt
+        connectTask = Task.detached { [weak self] in
             let lost: @Sendable (String) -> Void = { reason in
                 DispatchQueue.main.async { self?.linkLost(reason, attempt: attempt) }
             }
@@ -77,7 +82,7 @@ final class TabletConnector {
                 let connection = try Self.open(
                     mode: mode, adb: adb, lastWirelessAddress: lastWirelessAddress,
                     lastWirelessSerial: lastWirelessSerial, lastTabletWifiHost: lastTabletWifiHost,
-                    smoothness: smoothness,
+                    smoothness: smoothness, wifiAttempt: wifiAttempt,
                     onEvent: onEvent, onLost: lost,
                     onClipboard: { text in DispatchQueue.main.async { self?.onClipboard?(text) } })
                 DispatchQueue.main.async { self?.finished(connection, attempt: attempt) }
@@ -127,9 +132,14 @@ final class TabletConnector {
     }
 
     /// Drops the current attempt so a late callback cannot revive it or change the status text.
+    /// The browse and the connection being opened stop too: a late proof must not replace a newer link.
     func stopLink() {
         reconnectTask?.cancel()
         reconnectTask = nil
+        connectTask?.cancel()
+        connectTask = nil
+        wifiAttempt?.cancel()
+        wifiAttempt = nil
         generation += 1
         connecting = false
         pendingLoss.reset()
@@ -167,7 +177,7 @@ final class TabletConnector {
     nonisolated private static func open(
         mode: TabletLinkMode, adb: Adb?, lastWirelessAddress: String?, lastWirelessSerial: String?,
         lastTabletWifiHost: String?,
-        smoothness: WifiSmoothness,
+        smoothness: WifiSmoothness, wifiAttempt: TabletWifiAttempt,
         onEvent: @escaping @Sendable (HelperEvent) -> Void, onLost: @escaping @Sendable (String) -> Void,
         onClipboard: @escaping @Sendable (String) -> Void
     ) throws -> TabletConnection {
@@ -212,7 +222,8 @@ final class TabletConnector {
 
         do {
             return try connectOverAppWifi(
-                lastHost: lastTabletWifiHost, smoothness: smoothness, onEvent: onEvent, onLost: onLost)
+                lastHost: lastTabletWifiHost, smoothness: smoothness, attempt: wifiAttempt,
+                onEvent: onEvent, onLost: onLost)
         } catch let error as TabletWifiError where error == .localNetworkDenied {
             throw error
         } catch let error as TabletWifiError where error == .noKey || error == .proofFailed {
@@ -240,58 +251,104 @@ final class TabletConnector {
         throw TabletLinksError.noTablet
     }
 
-    /// Browse, try each helper, then the last host that worked. A stranger that fails the proof is skipped.
+    /// Last known address first, then announced helpers. A stranger that fails the proof is skipped.
+    /// The whole search stays inside `TabletWifiSearch.totalSeconds`.
     nonisolated private static func connectOverAppWifi(
-        lastHost: String?, smoothness: WifiSmoothness,
+        lastHost: String?, smoothness: WifiSmoothness, attempt: TabletWifiAttempt,
         onEvent: @escaping @Sendable (HelperEvent) -> Void, onLost: @escaping @Sendable (String) -> Void
     ) throws -> TabletConnection {
         guard let key = TabletKeyStore.load() else { throw TabletWifiError.noKey }
         var lastError: Error = TabletWifiError.noTablet
         var proofFailure: Error?
         var triedHosts: Set<String> = []
+        let deadline = Date().addingTimeInterval(TabletWifiSearch.totalSeconds)
+
+        if let lastHost, !lastHost.isEmpty {
+            try throwIfCancelled(attempt)
+            let timeout = TabletWifiSearch.limit(
+                forLastHost: true, remaining: deadline.timeIntervalSinceNow)
+            if timeout > 0 {
+                let connection = TabletWifiConnection(
+                    host: lastHost, port: TabletWifiAuth.port, key: key, smoothness: smoothness)
+                if let opened = try tryAppWifi(
+                    connection, timeout: timeout, attempt: attempt,
+                    onEvent: onEvent, onLost: onLost,
+                    lastError: &lastError, proofFailure: &proofFailure)
+                {
+                    return opened
+                }
+                triedHosts.insert(lastHost)
+                if let host = connection.reachedHost { triedHosts.insert(host) }
+            }
+        }
+
+        try throwIfCancelled(attempt)
+        let browseSeconds = min(
+            TabletWifiAuth.browseSeconds, max(0, deadline.timeIntervalSinceNow))
         let endpoints: [NWEndpoint]
-        do {
-            endpoints = try TabletWifiDiscovery.browse()
-        } catch let error as TabletWifiError where error == .localNetworkDenied {
-            throw error
-        } catch {
+        if browseSeconds > 0 {
+            let browse = TabletWifiDiscovery.Browse()
+            attempt.track(browse)
+            do {
+                endpoints = try browse.run(seconds: browseSeconds)
+            } catch let error as TabletWifiError where error == .localNetworkDenied {
+                throw error
+            } catch {
+                endpoints = []
+            }
+            attempt.clearBrowse()
+        } else {
             endpoints = []
         }
-        for endpoint in endpoints {
+
+        for endpoint in endpoints.prefix(TabletWifiSearch.announcedCap) {
+            try throwIfCancelled(attempt)
+            let timeout = TabletWifiSearch.limit(
+                forLastHost: false, remaining: deadline.timeIntervalSinceNow)
+            guard timeout > 0 else { break }
+            if triedHosts.contains(where: { host in
+                if case .hostPort(let endpointHost, _) = endpoint {
+                    return "\(endpointHost)" == host
+                }
+                return false
+            }) {
+                continue
+            }
             let connection = TabletWifiConnection(endpoint: endpoint, key: key, smoothness: smoothness)
             if let opened = try tryAppWifi(
-                connection, onEvent: onEvent, onLost: onLost,
+                connection, timeout: timeout, attempt: attempt,
+                onEvent: onEvent, onLost: onLost,
                 lastError: &lastError, proofFailure: &proofFailure)
             {
                 return opened
             }
             if let host = connection.reachedHost { triedHosts.insert(host) }
         }
-        if let lastHost, !lastHost.isEmpty, !triedHosts.contains(lastHost) {
-            let connection = TabletWifiConnection(
-                host: lastHost, port: TabletWifiAuth.port, key: key, smoothness: smoothness)
-            if let opened = try tryAppWifi(
-                connection, onEvent: onEvent, onLost: onLost,
-                lastError: &lastError, proofFailure: &proofFailure)
-            {
-                return opened
-            }
-        }
+        try throwIfCancelled(attempt)
         if let proofFailure { throw proofFailure }
         throw lastError
     }
 
     /// Starts one helper connection. Local-network denial stops the search; a proof failure is kept
-    /// even if a later host is simply missing.
+    /// even if a later host is simply missing. Cancel stops this connection before it can become trusted.
     nonisolated private static func tryAppWifi(
         _ connection: TabletWifiConnection,
+        timeout: TimeInterval,
+        attempt: TabletWifiAttempt,
         onEvent: @escaping @Sendable (HelperEvent) -> Void,
         onLost: @escaping @Sendable (String) -> Void,
         lastError: inout Error,
         proofFailure: inout Error?
     ) throws -> TabletConnection? {
+        attempt.track(connection)
+        defer { attempt.clearOpening() }
         do {
-            try connection.start(onEvent: onEvent, onLost: onLost)
+            try throwIfCancelled(attempt)
+            try connection.start(timeout: timeout, onEvent: onEvent, onLost: onLost)
+            if attempt.isCancelled {
+                connection.stop()
+                throw TabletWifiError.noTablet
+            }
             return connection
         } catch let error as TabletWifiError where error == .localNetworkDenied {
             connection.stop()
@@ -304,8 +361,13 @@ final class TabletConnector {
         } catch {
             lastError = error
             connection.stop()
+            if attempt.isCancelled { throw TabletWifiError.noTablet }
             return nil
         }
+    }
+
+    nonisolated private static func throwIfCancelled(_ attempt: TabletWifiAttempt) throws {
+        if attempt.isCancelled { throw TabletWifiError.noTablet }
     }
 
     nonisolated private static func connectOverUSB(
@@ -343,5 +405,55 @@ final class TabletConnector {
 
     private func finished(_ connection: TabletConnection, attempt: Int) {
         onConnected?(connection, attempt)
+    }
+}
+
+/// Lets `stopLink` cancel a Wi-Fi search that is still browsing or opening a connection.
+final class TabletWifiAttempt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var opening: TabletWifiConnection?
+    private var browse: TabletWifiDiscovery.Browse?
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let opening = self.opening
+        let browse = self.browse
+        lock.unlock()
+        browse?.cancel()
+        opening?.stop()
+    }
+
+    func track(_ connection: TabletWifiConnection) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            connection.stop()
+            return
+        }
+        opening = connection
+        lock.unlock()
+    }
+
+    func track(_ browse: TabletWifiDiscovery.Browse) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            browse.cancel()
+            return
+        }
+        self.browse = browse
+        lock.unlock()
+    }
+
+    func clearOpening() {
+        lock.withLock { opening = nil }
+    }
+
+    func clearBrowse() {
+        lock.withLock { browse = nil }
     }
 }

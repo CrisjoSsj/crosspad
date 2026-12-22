@@ -108,7 +108,111 @@ struct TabletWifiIntegrationTests {
             try connection.start(onEvent: { _ in }, onLost: { _ in })
         }
         #expect(Date().timeIntervalSince(started) < 2)
+        let stopping = Date()
         connection.stop()
+        #expect(Date().timeIntervalSince(stopping) < 0.15)
+    }
+
+    @Test("Starting a connection that was already stopped fails at once")
+    func startAfterStopFailsFast() throws {
+        let connection = TabletWifiConnection(
+            host: "127.0.0.1", port: 1, key: key, smoothness: .standard)
+        connection.stop()
+        let started = Date()
+        #expect(throws: TabletWifiError.noTablet) {
+            try connection.start(
+                timeout: 1.5, onEvent: { _ in }, onLost: { _ in })
+        }
+        #expect(Date().timeIntervalSince(started) < 0.2)
+    }
+
+    @Test("A silent last host is given up in about a second and a half")
+    func lastHostTrustLimit() throws {
+        let world = try World(key: key, script: .silentHandshake)
+        defer { world.stop() }
+        let started = Date()
+        #expect(throws: TabletWifiError.helperNotAnswering) {
+            try world.connection.start(
+                timeout: TabletWifiSearch.lastHostTrustSeconds,
+                onEvent: { _ in }, onLost: { _ in })
+        }
+        #expect(Date().timeIntervalSince(started) < 2.2)
+        world.connection.stop()
+    }
+
+    @Test("Stopping a connection that never became trusted does not wait out the release")
+    func stopUntrustedIsImmediate() throws {
+        let world = try World(key: key, script: .holdProof)
+        defer {
+            world.tablet.releaseProof()
+            world.stop()
+        }
+        let box = EventBox()
+        let started = Flag()
+        let connection = world.connection
+        Thread.detachNewThread {
+            try? connection.start(onEvent: { box.record($0) }, onLost: { _ in box.markLost() })
+            started.set()
+        }
+        try waitUntil({ world.tablet.handshakeByteCount() == 64 })
+        let stopping = Date()
+        world.connection.stop()
+        #expect(Date().timeIntervalSince(stopping) < 0.15)
+        try waitUntil({ started.value })
+        #expect(!box.events.contains(.availability(.accepting)))
+    }
+
+    @Test("An attempt cancelled in the middle of the handshake never becomes trusted, and a new one stays up")
+    func cancelDuringHandshake() throws {
+        let world = try World(key: key, script: .holdProof)
+        defer {
+            world.tablet.releaseProof()
+            world.stop()
+        }
+        let first = EventBox()
+        let firstDone = Flag()
+        let firstConnection = world.connection
+        Thread.detachNewThread {
+            try? firstConnection.start(onEvent: { first.record($0) }, onLost: { _ in first.markLost() })
+            firstDone.set()
+        }
+        try waitUntil({ world.tablet.handshakeByteCount() == 64 })
+        world.connection.stop()
+        try waitUntil({ firstDone.value })
+        #expect(!first.events.contains(.availability(.accepting)))
+
+        let second = TabletWifiConnection(
+            host: "127.0.0.1", port: world.tablet.port, key: key, smoothness: .standard)
+        defer { second.stop() }
+        let box = EventBox()
+        try second.start(onEvent: { box.record($0) }, onLost: { _ in box.markLost() })
+        #expect(box.events.contains(.availability(.accepting)))
+        world.tablet.releaseProof()
+        Thread.sleep(forTimeInterval: 0.4)
+        #expect(!box.lost)
+        #expect(world.tablet.provenCount() == 1)
+        #expect(!first.events.contains(.availability(.accepting)))
+    }
+
+    @Test("A switched-off that follows the greeting is not overtaken by the stale greeting")
+    func greetingKeepsOrder() throws {
+        let world = try World(key: key, script: .switchedOffAfterGreeting)
+        defer { world.stop() }
+        let box = EventBox()
+        try world.connect(box: box)
+        try waitUntil({
+            box.events.contains(.availability(.switchedOff))
+        })
+        let availability = box.events.compactMap { event -> TabletAvailability? in
+            if case .availability(let value) = event { return value }
+            return nil
+        }
+        #expect(availability.first == .accepting)
+        #expect(availability.last == .switchedOff)
+        if let accepting = availability.firstIndex(of: .accepting),
+           let off = availability.firstIndex(of: .switchedOff) {
+            #expect(accepting < off)
+        }
     }
 }
 
@@ -200,6 +304,13 @@ private struct LiveTablet {
         }
         return bytes.count == 32 ? bytes : nil
     }
+}
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = false
+    var value: Bool { lock.withLock { _value } }
+    func set() { lock.withLock { _value = true } }
 }
 
 private final class EventBox: @unchecked Sendable {

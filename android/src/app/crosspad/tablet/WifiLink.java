@@ -346,8 +346,8 @@ final class WifiLink {
             sessions.end(session);
             mouseQueue.clear();
             main.post(() -> {
-                // A newer session may already be live; do not tear that one down.
-                if (sessions.idle()) {
+                // A newer session may already be live; release only what the lost one held.
+                if (sessions.loseInput(session)) {
                     input.onLinkLost();
                 }
             });
@@ -424,6 +424,9 @@ final class WifiLink {
             }
             main.post(() -> {
                 if (sessions.accepts(session)) {
+                    if (tabletHasCursor && sessions.takeInput(session)) {
+                        input.onLinkLost();
+                    }
                     input.onCursor(tabletHasCursor);
                 }
             });

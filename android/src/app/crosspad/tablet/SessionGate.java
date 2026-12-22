@@ -7,6 +7,8 @@ package app.crosspad.tablet;
 final class SessionGate {
     private int session;
     private int visit = 1;
+    /** The session whose cursor, finger or keys may be down on the tablet; it can already be lost. */
+    private int inputOwner;
 
     synchronized void begin(int session) {
         this.session = session;
@@ -34,7 +36,19 @@ final class SessionGate {
         return visit;
     }
 
-    synchronized boolean idle() {
-        return session == 0;
+    /** @return true when another session still held the input, which must be released first */
+    synchronized boolean takeInput(int session) {
+        boolean releaseFirst = inputOwner != 0 && inputOwner != session;
+        inputOwner = session;
+        return releaseFirst;
+    }
+
+    /** @return true when the lost session held the input, which must be released now */
+    synchronized boolean loseInput(int session) {
+        if (session == 0 || inputOwner != session) {
+            return false;
+        }
+        inputOwner = 0;
+        return true;
     }
 }

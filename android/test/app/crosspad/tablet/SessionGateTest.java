@@ -8,6 +8,8 @@ public final class SessionGateTest {
         olderSessionIsIgnored();
         previousVisitMouseIsIgnoredAfterReturn();
         currentVisitMouseIsAccepted();
+        aReplacedSessionIsCleanedUpOnce();
+        aLateLossDoesNotTouchTheNewOwner();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
             System.exit(1);
@@ -40,6 +42,26 @@ public final class SessionGateTest {
         SessionGate gate = new SessionGate();
         gate.begin(3);
         check("same visit", gate.acceptsMouse(3, gate.visit()) ? 1 : 0, 1);
+    }
+
+    /** The new Mac link can be live before the old one's loss is handled; its input must still be released. */
+    private static void aReplacedSessionIsCleanedUpOnce() {
+        SessionGate gate = new SessionGate();
+        gate.begin(1);
+        check("nothing to release at first", gate.takeInput(1) ? 1 : 0, 0);
+        gate.end(1);
+        gate.begin(2);
+        check("old input is released on its loss", gate.loseInput(1) ? 1 : 0, 1);
+        check("and only once", gate.loseInput(1) ? 1 : 0, 0);
+        check("nothing left for the new session", gate.takeInput(2) ? 1 : 0, 0);
+    }
+
+    private static void aLateLossDoesNotTouchTheNewOwner() {
+        SessionGate gate = new SessionGate();
+        gate.takeInput(1);
+        check("taking over releases the old input", gate.takeInput(2) ? 1 : 0, 1);
+        check("the late loss is ignored", gate.loseInput(1) ? 1 : 0, 0);
+        check("the new owner is still released on its own loss", gate.loseInput(2) ? 1 : 0, 1);
     }
 
     private static void check(String name, long actual, long expected) {

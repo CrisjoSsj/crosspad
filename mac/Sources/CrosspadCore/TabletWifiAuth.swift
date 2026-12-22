@@ -6,6 +6,8 @@ public enum TabletWifiAuth {
     public static let port: UInt16 = 47812
     public static let handshakeTimeout = 5.0
     public static let browseSeconds = 3.0
+    /// After the first helper appears, wait this long so others on the same network can join.
+    public static let browseGatherSeconds = 0.3
     public static let magic = Array("CPW1".utf8)
     public static let helloSize = 4 + 1 + TabletAuth.keySize
     public static let macContext = Array("crosspad-wifi-mac-v1".utf8)

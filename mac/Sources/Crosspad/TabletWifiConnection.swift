@@ -31,9 +31,13 @@ final class TabletWifiConnection: TabletConnection, @unchecked Sendable {
     let summary = "Wi‑Fi"
     let isWireless = true
     let typesText = true
+    /// This link injects every character as text, including ¡ and ¿.
+    let typesEveryCharacter = true
     let supportsTouchpad = true
     /// Host that answered, kept so the next launch can skip a blocked mDNS. Never logged as public.
     private(set) var connectedHost: String?
+    /// Host reached on this attempt, even when the proof later fails, so discovery is not retried as last host.
+    private(set) var reachedHost: String?
 
     private let queue = DispatchQueue(label: "app.crosspad.tablet.wifi")
     private let fingerprintBox = FingerprintBox()
@@ -244,6 +248,7 @@ final class TabletWifiConnection: TabletConnection, @unchecked Sendable {
     private func handle(_ state: NWConnection.State) {
         switch state {
         case .ready:
+            reachedHost = hostHint ?? remoteHost()
             guard let fingerprint = fingerprintBox.fingerprint else {
                 failStart(.helperNotAnswering)
                 return
@@ -257,6 +262,9 @@ final class TabletWifiConnection: TabletConnection, @unchecked Sendable {
         case .waiting(let error):
             if LocalTLS.isLocalNetworkDenied(error) {
                 failStart(.localNetworkDenied)
+            } else {
+                // Connection refused or no route: fail now. The connector already retries.
+                failStart(.noTablet)
             }
         case .failed(let error):
             if LocalTLS.isLocalNetworkDenied(error) {
@@ -455,7 +463,11 @@ final class TabletWifiConnection: TabletConnection, @unchecked Sendable {
         timer.schedule(deadline: .now(), repeating: Self.radioInterval)
         timer.setEventHandler { [weak self] in
             guard let self, self.trusted, !self.closed else { return }
-            if self.radio.isAwake(now: Self.nowNanos()) {
+            if RadioHeartbeatGate.shouldSend(
+                awake: self.radio.isAwake(now: Self.nowNanos()),
+                sending: self.sending,
+                queueEmpty: self.sendQueue.isEmpty)
+            {
                 self.enqueue(.radioHeartbeat(sentMicros: Self.nowMicros()))
             }
         }

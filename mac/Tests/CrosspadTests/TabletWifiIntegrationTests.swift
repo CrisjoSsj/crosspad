@@ -78,6 +78,38 @@ struct TabletWifiIntegrationTests {
         try waitUntil({ world.tablet.snapshot().contains(.tabletHasCursor(false)) })
         #expect(world.tablet.snapshot().contains(.keyboard(HIDKeyboard.releasedReport)))
     }
+
+    @Test("Parking sends the full slam and the step back, without losing distance")
+    func parkingKeepsDistance() throws {
+        let world = try World(key: key, script: .serve)
+        defer { world.stop() }
+        try world.connect(box: EventBox())
+        world.connection.parkPointer(at: .left)
+        try waitUntil({
+            mouseTotals(world.tablet.snapshot()).dx == -3994
+        })
+        let totals = mouseTotals(world.tablet.snapshot())
+        #expect(totals.dx == -3994)
+        #expect(totals.dy == 0)
+        let motion = mouseDeltas(world.tablet.snapshot())
+        #expect(motion.reduce(0) { $0 + $1.dx } == -3994)
+        let slam = motion.prefix { $0.dx < 0 }.reduce(0) { $0 + $1.dx }
+        let step = motion.drop { $0.dx < 0 }.reduce(0) { $0 + $1.dx }
+        #expect(slam == -4000)
+        #expect(step == 6)
+    }
+
+    @Test("A refused connection fails at once instead of waiting out the handshake")
+    func refusedConnectionFailsFast() throws {
+        let connection = TabletWifiConnection(
+            host: "127.0.0.1", port: 1, key: key, smoothness: .standard)
+        let started = Date()
+        #expect(throws: TabletWifiError.noTablet) {
+            try connection.start(onEvent: { _ in }, onLost: { _ in })
+        }
+        #expect(Date().timeIntervalSince(started) < 2)
+        connection.stop()
+    }
 }
 
 @Suite("Tablet helper Wi-Fi against a live server")
@@ -98,12 +130,40 @@ struct TabletWifiLiveServerTests {
         connection.setSmoothness(.standard)
         connection.setTabletHasCursor(true)
         connection.parkPointer(at: .left)
+        try waitUntil({
+            box.events.contains(where: { if case .edge(.enter) = $0 { true } else { false } })
+                && box.events.contains(where: { if case .edge(.exit) = $0 { true } else { false } })
+        })
+        let edges = box.events.compactMap { event -> TabletEdgeEvent? in
+            if case .edge(let edge) = event { return edge }
+            return nil
+        }
+        #expect(edges.contains(where: { if case .enter = $0 { true } else { false } }))
+        #expect(edges.contains(where: { if case .exit = $0 { true } else { false } }))
+        if let enter = edges.firstIndex(where: { if case .enter = $0 { true } else { false } }),
+           let exit = edges.firstIndex(where: { if case .exit = $0 { true } else { false } }) {
+            #expect(enter < exit)
+        }
         connection.sendMouse(dx: 0, dy: 0, wheel: 0, pan: 0, buttons: [.left])
         connection.sendMouse(dx: 0, dy: 0, wheel: 0, pan: 0, buttons: [])
-        connection.sendTouchpad(HIDTouchpad.report(contacts: [], scanTime: 1))
+        var scroll = TwoFingerScroll(unitsPerPoint: 2)
+        var micros: UInt64 = 0
+        for report in scroll.handle(phase: .began, dx: 0, dy: 8, momentum: false, micros: micros) {
+            connection.sendTouchpad(report)
+        }
+        for dy in [-6.0, -6.0, -6.0] {
+            micros += 10_000
+            for report in scroll.handle(phase: .changed, dx: 0, dy: dy, momentum: false, micros: micros) {
+                connection.sendTouchpad(report)
+            }
+        }
+        micros += 10_000
+        for report in scroll.handle(phase: .ended, dx: 0, dy: 0, momentum: false, micros: micros) {
+            connection.sendTouchpad(report)
+        }
         connection.sendKeyboard([0, 0, 0x04, 0, 0, 0, 0, 0])
         connection.sendKeyboard(HIDKeyboard.releasedReport)
-        connection.sendText("a")
+        connection.sendText("¿ñ")
         connection.setTabletHasCursor(false)
         Thread.sleep(forTimeInterval: 0.4)
         #expect(!box.lost)
@@ -185,6 +245,17 @@ private struct World {
         tablet.stop()
         TabletTestIdentity.destroy(identity)
     }
+}
+
+private func mouseDeltas(_ messages: [TabletWifiMessage]) -> [(dx: Int, dy: Int)] {
+    messages.compactMap { message in
+        guard case .mouse(_, let report) = message, report.count == 5 else { return nil }
+        return (Int(Int8(bitPattern: report[1])), Int(Int8(bitPattern: report[2])))
+    }
+}
+
+private func mouseTotals(_ messages: [TabletWifiMessage]) -> (dx: Int, dy: Int) {
+    mouseDeltas(messages).reduce((0, 0)) { ($0.0 + $1.dx, $0.1 + $1.dy) }
 }
 
 private func waitUntil(_ predicate: @escaping () -> Bool, timeout: TimeInterval = 4) throws {

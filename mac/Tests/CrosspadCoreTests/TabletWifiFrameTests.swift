@@ -21,43 +21,10 @@ struct TabletWifiFrameTests {
         #expect(TabletWifiFrame.encode(.smoothness(40)) == [9, 0, 2, 0, 40])
     }
 
-    @Test("USB identity commands are not encoded on this link")
-    func refusesIdentityCommands() {
-        #expect(TabletWifiFrame.encode(.rawCommand(0x40)) == nil)
-        #expect(TabletWifiFrame.encode(.rawCommand(0x41)) == nil)
-        #expect(TabletWifiFrame.encode(.rawCommand(0x01)) == [1, 0, 1, 0x01])
-    }
-
-    @Test("A decoder reads frames split across reads")
-    func splitAtEveryByte() throws {
-        var decoder = TabletWifiFrameDecoder()
-        let bytes = TabletWifiFrame.encode(.command(.hello))!
-            + TabletWifiFrame.encode(.tabletHasCursor(true))!
-        var messages: [TabletWifiMessage] = []
-        for byte in bytes {
-            messages += try decoder.feed([byte])
-        }
-        #expect(messages == [.command(.hello), .tabletHasCursor(true)])
-    }
-
-    @Test("An unknown type or a wrong length is refused")
-    func rejectsUnknownAndWrongLength() {
-        var unknown = TabletWifiFrameDecoder()
-        #expect(throws: TabletWifiFrameDecoder.DecodeError.unknownType(10)) {
-            try unknown.feed([10, 0, 0])
-        }
-        var shortMouse = TabletWifiFrameDecoder()
-        #expect(throws: TabletWifiFrameDecoder.DecodeError.wrongLength(type: 2, length: 5)) {
-            try shortMouse.feed([2, 0, 5, 1, 2, 3, 4, 5])
-        }
-        var longHello = TabletWifiFrameDecoder()
-        #expect(throws: TabletWifiFrameDecoder.DecodeError.wrongLength(type: 1, length: 2)) {
-            try longHello.feed([1, 0, 2, 0x01, 0x02])
-        }
-        var identity = TabletWifiFrameDecoder()
-        #expect(throws: TabletWifiFrameDecoder.DecodeError.invalidPayload(type: 1)) {
-            try identity.feed([1, 0, 1, 0x40])
-        }
+    @Test("Helper commands encode as type 1")
+    func encodesHelperCommands() {
+        #expect(TabletWifiFrame.encode(.command(.hello)) == [1, 0, 1, 0x01])
+        #expect(TabletWifiFrame.encode(.command(.home)) == [1, 0, 1, 0x24])
     }
 
     @Test("Typed text longer than 65,535 UTF-8 bytes is split between characters")
@@ -89,8 +56,8 @@ struct TabletWifiSendQueueTests {
     func joinsMotion() {
         var queue = TabletWifiSendQueue()
         queue.enqueue(.mouse(sentMicros: 1, report: [0, 3, 1, 0, 0]))
-        queue.enqueue(.mouse(sentMicros: 2, report: [0, 4, 0xFE, 0, 0]))
-        #expect(queue.dequeue() == .mouse(sentMicros: 2, report: [0, 7, 0xFF, 0, 0]))
+        queue.enqueue(.mouse(sentMicros: 2, report: [0, 4, 2, 0, 0]))
+        #expect(queue.dequeue() == .mouse(sentMicros: 2, report: [0, 7, 3, 0, 0]))
         #expect(queue.dequeue() == nil)
     }
 
@@ -116,12 +83,80 @@ struct TabletWifiSendQueueTests {
         #expect(queue.dequeue() == nil)
     }
 
-    @Test("Joined motion that would pass a signed byte stays in range")
-    func clampsJoinedMotion() {
-        var queue = TabletWifiSendQueue()
-        queue.enqueue(.mouse(sentMicros: 1, report: [0, 100, 0x9C, 0, 0]))
-        queue.enqueue(.mouse(sentMicros: 2, report: [0, 50, 0x9C, 0, 0]))
-        #expect(queue.dequeue() == .mouse(sentMicros: 2, report: [0, 127, 0x81, 0, 0]))
+    @Test("Motion joins only when both sums still fit in one HID report")
+    func joinsOnlyWhenTheSumFits() {
+        var fits = TabletWifiSendQueue()
+        fits.enqueue(.mouse(sentMicros: 1, report: [0, 100, 0x9C, 0, 0]))
+        fits.enqueue(.mouse(sentMicros: 2, report: [0, 20, 0xF6, 0, 0]))
+        #expect(fits.dequeue() == .mouse(sentMicros: 2, report: [0, 120, 0x92, 0, 0]))
+        #expect(fits.dequeue() == nil)
+
+        var overflow = TabletWifiSendQueue()
+        overflow.enqueue(.mouse(sentMicros: 1, report: [0, 100, 0x9C, 0, 0]))
+        overflow.enqueue(.mouse(sentMicros: 2, report: [0, 50, 0x9C, 0, 0]))
+        #expect(overflow.dequeue() == .mouse(sentMicros: 1, report: [0, 100, 0x9C, 0, 0]))
+        #expect(overflow.dequeue() == .mouse(sentMicros: 2, report: [0, 50, 0x9C, 0, 0]))
+        #expect(overflow.dequeue() == nil)
+
+        var reverse = TabletWifiSendQueue()
+        reverse.enqueue(.mouse(sentMicros: 1, report: [0, 0xC1, 0, 0, 0]))
+        reverse.enqueue(.mouse(sentMicros: 2, report: [0, 6, 0, 0, 0]))
+        #expect(reverse.dequeue() == .mouse(sentMicros: 1, report: [0, 0xC1, 0, 0, 0]))
+        #expect(reverse.dequeue() == .mouse(sentMicros: 2, report: [0, 6, 0, 0, 0]))
+        #expect(reverse.dequeue() == nil)
+    }
+
+    @Test("Whatever is enqueued, the dx and dy that come out equal what went in")
+    func conservesDistance() {
+        for edge in [TabletSide.left, .right] {
+            var queue = TabletWifiSendQueue()
+            var sent = (dx: 0, dy: 0)
+            var micros: UInt64 = 1
+            for move in PointerParking.moves(onto: edge) {
+                for report in HIDMouse.reports(dx: move.dx, dy: move.dy, buttons: []) {
+                    sent.dx += Int(Int8(bitPattern: report[1]))
+                    sent.dy += Int(Int8(bitPattern: report[2]))
+                    queue.enqueue(.mouse(sentMicros: micros, report: report))
+                    micros += 1
+                }
+            }
+            #expect(drained(queue) == sent)
+        }
+
+        var burst = TabletWifiSendQueue()
+        var sent = (dx: 0, dy: 0)
+        for step in 0..<80 {
+            let dx = (step % 2 == 0) ? 40 : -25
+            let dy = (step % 3 == 0) ? 18 : -11
+            for report in HIDMouse.reports(dx: dx, dy: dy, buttons: []) {
+                sent.dx += Int(Int8(bitPattern: report[1]))
+                sent.dy += Int(Int8(bitPattern: report[2]))
+                burst.enqueue(.mouse(sentMicros: UInt64(step), report: report))
+            }
+        }
+        #expect(drained(burst) == sent)
+    }
+
+    private func drained(_ queue: TabletWifiSendQueue) -> (dx: Int, dy: Int) {
+        var queue = queue
+        var total = (dx: 0, dy: 0)
+        while let message = queue.dequeue() {
+            guard case .mouse(_, let report) = message else { continue }
+            total.dx += Int(Int8(bitPattern: report[1]))
+            total.dy += Int(Int8(bitPattern: report[2]))
+        }
+        return total
+    }
+}
+
+@Suite("Wi-Fi radio heartbeat gate")
+struct RadioHeartbeatGateTests {
+    @Test("A radio heartbeat is skipped while a send is in flight or waiting")
+    func skipsDuringStall() {
+        #expect(RadioHeartbeatGate.shouldSend(awake: true, sending: false, queueEmpty: true))
+        #expect(!RadioHeartbeatGate.shouldSend(awake: true, sending: true, queueEmpty: true))
+        #expect(!RadioHeartbeatGate.shouldSend(awake: true, sending: false, queueEmpty: false))
+        #expect(!RadioHeartbeatGate.shouldSend(awake: false, sending: false, queueEmpty: true))
     }
 }
 

@@ -247,7 +247,8 @@ final class TabletConnector {
     ) throws -> TabletConnection {
         guard let key = TabletKeyStore.load() else { throw TabletWifiError.noKey }
         var lastError: Error = TabletWifiError.noTablet
-        var sawProofFailure = false
+        var proofFailure: Error?
+        var triedHosts: Set<String> = []
         let endpoints: [NWEndpoint]
         do {
             endpoints = try TabletWifiDiscovery.browse()
@@ -258,41 +259,53 @@ final class TabletConnector {
         }
         for endpoint in endpoints {
             let connection = TabletWifiConnection(endpoint: endpoint, key: key, smoothness: smoothness)
-            do {
-                try connection.start(onEvent: onEvent, onLost: onLost)
-                return connection
-            } catch let error as TabletWifiError where error == .localNetworkDenied {
-                connection.stop()
-                throw error
-            } catch let error as TabletWifiError where error == .noKey || error == .proofFailed {
-                sawProofFailure = true
-                lastError = error
-                connection.stop()
-            } catch {
-                lastError = error
-                connection.stop()
+            if let opened = try tryAppWifi(
+                connection, onEvent: onEvent, onLost: onLost,
+                lastError: &lastError, proofFailure: &proofFailure)
+            {
+                return opened
             }
+            if let host = connection.reachedHost { triedHosts.insert(host) }
         }
-        if let lastHost, !lastHost.isEmpty {
+        if let lastHost, !lastHost.isEmpty, !triedHosts.contains(lastHost) {
             let connection = TabletWifiConnection(
                 host: lastHost, port: TabletWifiAuth.port, key: key, smoothness: smoothness)
-            do {
-                try connection.start(onEvent: onEvent, onLost: onLost)
-                return connection
-            } catch let error as TabletWifiError where error == .localNetworkDenied {
-                connection.stop()
-                throw error
-            } catch let error as TabletWifiError where error == .noKey || error == .proofFailed {
-                sawProofFailure = true
-                lastError = error
-                connection.stop()
-            } catch {
-                lastError = error
-                connection.stop()
+            if let opened = try tryAppWifi(
+                connection, onEvent: onEvent, onLost: onLost,
+                lastError: &lastError, proofFailure: &proofFailure)
+            {
+                return opened
             }
         }
-        if sawProofFailure { throw lastError }
+        if let proofFailure { throw proofFailure }
         throw lastError
+    }
+
+    /// Starts one helper connection. Local-network denial stops the search; a proof failure is kept
+    /// even if a later host is simply missing.
+    nonisolated private static func tryAppWifi(
+        _ connection: TabletWifiConnection,
+        onEvent: @escaping @Sendable (HelperEvent) -> Void,
+        onLost: @escaping @Sendable (String) -> Void,
+        lastError: inout Error,
+        proofFailure: inout Error?
+    ) throws -> TabletConnection? {
+        do {
+            try connection.start(onEvent: onEvent, onLost: onLost)
+            return connection
+        } catch let error as TabletWifiError where error == .localNetworkDenied {
+            connection.stop()
+            throw error
+        } catch let error as TabletWifiError where error == .noKey || error == .proofFailed {
+            proofFailure = error
+            lastError = error
+            connection.stop()
+            return nil
+        } catch {
+            lastError = error
+            connection.stop()
+            return nil
+        }
     }
 
     nonisolated private static func connectOverUSB(

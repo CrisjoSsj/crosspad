@@ -79,8 +79,6 @@ public enum TabletLinkChooser {
         }
     }
 
-    public static let localNetworkDeniedStatus = TabletWifiAuth.localNetworkDeniedStatus
-
     /// USB accessory first: it scrolls smoothly and needs no developer options. The caller must try it
     /// before running adb, because starting adb's server takes the cable when USB debugging is on.
     private static func cableChoice(cablePresent: Bool, cableSerials: [String]) -> TabletLinkChoice {

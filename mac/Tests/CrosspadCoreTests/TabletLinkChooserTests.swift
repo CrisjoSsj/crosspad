@@ -274,7 +274,7 @@ struct TabletLinkStatusTests {
             == "Conecta la tablet con el cable USB…")
         #expect(TabletLinkChooser.missingStatus(for: .automatic)
             == "Conecta la tablet con el cable USB, o abre Crosspad en la tablet y conéctala a la misma red Wi‑Fi")
-        #expect(TabletLinkChooser.localNetworkDeniedStatus
+        #expect(TabletWifiAuth.localNetworkDeniedStatus
             == "macOS no deja a Crosspad usar la red local. Permítelo en Ajustes del Sistema, Privacidad y seguridad, Red local")
     }
 }

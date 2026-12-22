@@ -12,6 +12,8 @@ protocol TabletConnection: AnyObject, Sendable {
     var isWireless: Bool { get }
     /// Whether printable keys can be typed as the Mac layout's characters (scrcpy text injection).
     var typesText: Bool { get }
+    /// True when every character, including ¡ and ¿, is sent as text. scrcpy still needs Spanish keys for those two.
+    var typesEveryCharacter: Bool { get }
     /// Whether trackpad scrolling can go to a virtual touchpad (smooth, with Android's inertia).
     var supportsTouchpad: Bool { get }
 
@@ -38,6 +40,7 @@ extension TabletConnection {
     var deviceName: String? { nil }
     var isWireless: Bool { false }
     var typesText: Bool { false }
+    var typesEveryCharacter: Bool { false }
     var supportsTouchpad: Bool { false }
     func sendTouchpad(_ report: [UInt8]) {}
     func sendText(_ text: String) {}

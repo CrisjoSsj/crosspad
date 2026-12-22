@@ -11,6 +11,8 @@ protocol SharedDevice: AnyObject {
     var arrangementRow: ArrangementDevice { get }
     /// Printable keys go as text when this device can type them.
     var typesText: Bool { get }
+    /// True when every character, including ¡ and ¿, is sent as text.
+    var typesEveryCharacter: Bool { get }
     /// Trackpad scrolling goes to a virtual touchpad when this device has one.
     var usesTouchpadScroll: Bool { get }
     /// This device's contribution to the composed menu line.
@@ -41,6 +43,7 @@ protocol SharedDevice: AnyObject {
 }
 
 extension SharedDevice {
+    var typesEveryCharacter: Bool { false }
     func receiveTouchpad(_ report: [UInt8]) {}
     func receiveText(_ text: String) {}
     func receiveGesture(_ command: HelperCommand) {}

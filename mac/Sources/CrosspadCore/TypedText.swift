@@ -44,4 +44,10 @@ public enum AndroidSpanishLayout {
         default: nil
         }
     }
+
+    /// scrcpy cannot inject ¡ and ¿ as text, so those two go as Spanish keys. A link that
+    /// types every character as text sends them as text instead.
+    public static func key(for character: Character, typingEveryCharacterAsText: Bool) -> Key? {
+        typingEveryCharacterAsText ? nil : key(for: character)
+    }
 }

@@ -40,4 +40,13 @@ struct TypedTextTests {
         #expect(AndroidSpanishLayout.key(for: "¿") == AndroidSpanishLayout.Key(usage: 0x2E, shift: true))
         #expect(AndroidSpanishLayout.key(for: "?") == nil)
     }
+
+    @Test("A link that types every character as text does not remap ¡ and ¿ to Spanish keys")
+    func everyCharacterAsText() {
+        #expect(AndroidSpanishLayout.key(for: "¡", typingEveryCharacterAsText: true) == nil)
+        #expect(AndroidSpanishLayout.key(for: "¿", typingEveryCharacterAsText: true) == nil)
+        #expect(AndroidSpanishLayout.key(for: "¡", typingEveryCharacterAsText: false)
+            == AndroidSpanishLayout.Key(usage: 0x2E, shift: false))
+        #expect(AndroidSpanishLayout.key(for: "ñ", typingEveryCharacterAsText: true) == nil)
+    }
 }

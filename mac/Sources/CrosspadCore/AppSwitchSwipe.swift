@@ -69,18 +69,4 @@ public enum HelperCommand: Equatable, Sendable {
         case .returnStripOnRight: 0x32
         }
     }
-
-    public init?(byte: UInt8) {
-        switch byte {
-        case 0x01: self = .hello
-        case 0x02: self = .goodbye
-        case 0x21: self = .switchApp(.next)
-        case 0x22: self = .switchApp(.previous)
-        case 0x23: self = .toggleRecents
-        case 0x24: self = .home
-        case 0x31: self = .returnStripOnLeft
-        case 0x32: self = .returnStripOnRight
-        default: return nil
-        }
-    }
 }

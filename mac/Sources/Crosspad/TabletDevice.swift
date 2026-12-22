@@ -51,6 +51,7 @@ final class TabletDevice: SharedDevice {
 
 
     var typesText: Bool { connector.connection?.typesText ?? true }
+    var typesEveryCharacter: Bool { connector.connection?.typesEveryCharacter ?? false }
     var usesTouchpadScroll: Bool { connector.connection?.supportsTouchpad ?? false }
 
     var menuStatus: DeviceMenuStatus {
@@ -410,7 +411,7 @@ final class TabletDevice: SharedDevice {
             switch wifi {
             case .noKey: return TabletAuth.noKeyArrangement
             case .proofFailed: return TabletAuth.proofFailedArrangement
-            case .localNetworkDenied: return TabletLinkChooser.localNetworkDeniedStatus
+            case .localNetworkDenied: return TabletWifiAuth.localNetworkDeniedStatus
             case .noTablet, .helperNotAnswering: break
             }
         }
@@ -429,7 +430,7 @@ final class TabletDevice: SharedDevice {
             switch wifi {
             case .noKey: return TabletAuth.noKeyStatus
             case .proofFailed: return TabletAuth.proofFailedStatus
-            case .localNetworkDenied: return TabletLinkChooser.localNetworkDeniedStatus
+            case .localNetworkDenied: return TabletWifiAuth.localNetworkDeniedStatus
             case .noTablet, .helperNotAnswering: break
             }
         }

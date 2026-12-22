@@ -3,7 +3,6 @@ import Foundation
 /// One Mac → tablet message on Crosspad's own Wi-Fi link.
 public enum TabletWifiMessage: Equatable, Sendable {
     case command(HelperCommand)
-    case rawCommand(UInt8)
     case mouse(sentMicros: UInt64, report: [UInt8])
     case keyboard([UInt8])
     case touchpad([UInt8])
@@ -14,7 +13,7 @@ public enum TabletWifiMessage: Equatable, Sendable {
     case smoothness(UInt16)
 }
 
-/// Encoder and decoder for type, big-endian length and payload. Unknown types and wrong lengths fail.
+/// Encoder for type, big-endian length and payload. The Mac only writes this link; the tablet reads it.
 public enum TabletWifiFrame {
     public static let maxPayload = 65_535
 
@@ -29,7 +28,7 @@ public enum TabletWifiFrame {
 
     static func type(of message: TabletWifiMessage) -> UInt8 {
         switch message {
-        case .command, .rawCommand: 1
+        case .command: 1
         case .mouse: 2
         case .keyboard: 3
         case .touchpad: 4
@@ -45,10 +44,6 @@ public enum TabletWifiFrame {
         switch message {
         case .command(let command):
             return [command.byte]
-        case .rawCommand(let byte):
-            // 0x40 and 0x41 belong to the cable identity exchange, not this link.
-            guard byte != TabletAuth.keyCommand, byte != TabletAuth.challengeCommand else { return nil }
-            return [byte]
         case .mouse(let sentMicros, let report):
             guard report.count == 5 else { return nil }
             return bigEndian(sentMicros) + report
@@ -83,120 +78,6 @@ public enum TabletWifiFrame {
     }
 }
 
-public struct TabletWifiFrameDecoder: Sendable {
-    public enum DecodeError: Error, Equatable {
-        case unknownType(UInt8)
-        case wrongLength(type: UInt8, length: UInt16)
-        case invalidPayload(type: UInt8)
-        case truncatedText
-    }
-
-    private var buffer: [UInt8] = []
-
-    public init() {}
-
-    public mutating func feed(_ bytes: [UInt8]) throws -> [TabletWifiMessage] {
-        buffer.append(contentsOf: bytes)
-        var messages: [TabletWifiMessage] = []
-        while buffer.count >= 3 {
-            let type = buffer[0]
-            let length = UInt16(buffer[1]) << 8 | UInt16(buffer[2])
-            guard Self.isKnown(type) else {
-                throw DecodeError.unknownType(type)
-            }
-            try Self.expectPossibleLength(type: type, length: length)
-            let total = 3 + Int(length)
-            guard buffer.count >= total else { return messages }
-            let payload = Array(buffer[3..<total])
-            buffer.removeFirst(total)
-            messages.append(try Self.parse(type: type, payload: payload, length: length))
-        }
-        return messages
-    }
-
-    private static func isKnown(_ type: UInt8) -> Bool {
-        (1...9).contains(type)
-    }
-
-    private static func expectPossibleLength(type: UInt8, length: UInt16) throws {
-        let allowed: Bool
-        switch type {
-        case 1, 8:
-            allowed = length == 1
-        case 2:
-            allowed = length == 13
-        case 3, 7:
-            allowed = length == 8
-        case 4:
-            allowed = length == 17
-        case 5, 6:
-            allowed = true
-        case 9:
-            allowed = length == 2
-        default:
-            allowed = false
-        }
-        guard allowed else {
-            throw DecodeError.wrongLength(type: type, length: length)
-        }
-    }
-
-    private static func parse(type: UInt8, payload: [UInt8], length: UInt16) throws -> TabletWifiMessage {
-        switch type {
-        case 1:
-            guard payload.count == 1 else { throw DecodeError.wrongLength(type: type, length: length) }
-            if payload[0] == TabletAuth.keyCommand || payload[0] == TabletAuth.challengeCommand {
-                throw DecodeError.invalidPayload(type: type)
-            }
-            if let command = HelperCommand(byte: payload[0]) {
-                return .command(command)
-            }
-            return .rawCommand(payload[0])
-        case 2:
-            guard payload.count == 13 else { throw DecodeError.wrongLength(type: type, length: length) }
-            return .mouse(sentMicros: uint64(payload, at: 0), report: Array(payload[8...]))
-        case 3:
-            guard payload.count == 8 else { throw DecodeError.wrongLength(type: type, length: length) }
-            return .keyboard(payload)
-        case 4:
-            guard payload.count == 17 else { throw DecodeError.wrongLength(type: type, length: length) }
-            return .touchpad(payload)
-        case 5:
-            return .text(try utf8(payload, type: type))
-        case 6:
-            return .clipboard(try utf8(payload, type: type))
-        case 7:
-            guard payload.count == 8 else { throw DecodeError.wrongLength(type: type, length: length) }
-            return .radioHeartbeat(sentMicros: uint64(payload, at: 0))
-        case 8:
-            guard payload.count == 1, payload[0] == 0 || payload[0] == 1 else {
-                throw DecodeError.invalidPayload(type: type)
-            }
-            return .tabletHasCursor(payload[0] == 1)
-        case 9:
-            guard payload.count == 2 else { throw DecodeError.wrongLength(type: type, length: length) }
-            return .smoothness(UInt16(payload[0]) << 8 | UInt16(payload[1]))
-        default:
-            throw DecodeError.unknownType(type)
-        }
-    }
-
-    private static func utf8(_ payload: [UInt8], type: UInt8) throws -> String {
-        guard let text = String(bytes: payload, encoding: .utf8) else {
-            throw DecodeError.truncatedText
-        }
-        return text
-    }
-
-    private static func uint64(_ payload: [UInt8], at index: Int) -> UInt64 {
-        var value: UInt64 = 0
-        for offset in 0..<8 {
-            value = (value << 8) | UInt64(payload[index + offset])
-        }
-        return value
-    }
-}
-
 /// Splits typed text at the frame limit, and refuses clipboard text that would not fit.
 public enum TabletWifiText {
     public static let maxBytes = TabletWifiFrame.maxPayload
@@ -227,8 +108,9 @@ public enum TabletWifiText {
     }
 }
 
-/// Outbound frames waiting for the network. Consecutive pointer motion becomes one delta;
-/// clicks, releases, keys, text and scrolls keep their place.
+/// Outbound frames waiting for the network. Consecutive pointer motion joins only when both
+/// sums still fit in one HID report and neither axis reverses; otherwise the later report stays
+/// behind. Clicks, releases, keys, text and scrolls keep their place.
 public struct TabletWifiSendQueue: Sendable {
     private var pending: [TabletWifiMessage] = []
 
@@ -252,28 +134,39 @@ public struct TabletWifiSendQueue: Sendable {
         return pending.removeFirst()
     }
 
-    /// Motion joins only when buttons, wheel and pan stay the same and neither report is a click.
+    /// Motion joins only when buttons, wheel and pan stay the same, neither report is a click,
+    /// both axes keep their direction, and both sums still fit in a signed HID byte.
+    /// A reverse step is how parking leaves the return strip; joining it would hide that step.
     private static func canJoin(_ last: [UInt8], _ next: [UInt8]) -> Bool {
         guard last.count == 5, next.count == 5 else { return false }
         // A click or a release has no delta; joining it would hide the button change.
         let lastMoves = last[1] != 0 || last[2] != 0
         let nextMoves = next[1] != 0 || next[2] != 0
-        return lastMoves && nextMoves && last[0] == next[0]
+        guard lastMoves && nextMoves && last[0] == next[0]
             && last[3] == 0 && last[4] == 0 && next[3] == 0 && next[4] == 0
+        else { return false }
+        guard continues(last[1], next[1]), continues(last[2], next[2]) else { return false }
+        let dx = Int(Int8(bitPattern: last[1])) + Int(Int8(bitPattern: next[1]))
+        let dy = Int(Int8(bitPattern: last[2])) + Int(Int8(bitPattern: next[2]))
+        return (-127...127).contains(dx) && (-127...127).contains(dy)
+    }
+
+    private static func continues(_ last: UInt8, _ next: UInt8) -> Bool {
+        let previous = Int(Int8(bitPattern: last))
+        let following = Int(Int8(bitPattern: next))
+        return previous == 0 || following == 0 || (previous > 0) == (following > 0)
     }
 
     private static func joined(_ last: [UInt8], _ next: [UInt8]) -> [UInt8] {
-        [
+        let dx = Int(Int8(bitPattern: last[1])) + Int(Int8(bitPattern: next[1]))
+        let dy = Int(Int8(bitPattern: last[2])) + Int(Int8(bitPattern: next[2]))
+        return [
             last[0],
-            axis(Int(Int8(bitPattern: last[1])) + Int(Int8(bitPattern: next[1]))),
-            axis(Int(Int8(bitPattern: last[2])) + Int(Int8(bitPattern: next[2]))),
+            UInt8(bitPattern: Int8(dx)),
+            UInt8(bitPattern: Int8(dy)),
             0,
             0,
         ]
-    }
-
-    private static func axis(_ value: Int) -> UInt8 {
-        UInt8(bitPattern: Int8(min(max(value, -127), 127)))
     }
 }
 
@@ -298,5 +191,13 @@ public struct RadioAwake: Sendable {
 
     public func isAwake(now: UInt64) -> Bool {
         now < awakeUntil
+    }
+}
+
+/// A 20 ms radio heartbeat must not land between stalled pointer reports: that would stop
+/// them joining and grow the queue. Skip it while a send is in flight or waiting.
+public enum RadioHeartbeatGate {
+    public static func shouldSend(awake: Bool, sending: Bool, queueEmpty: Bool) -> Bool {
+        awake && !sending && queueEmpty
     }
 }

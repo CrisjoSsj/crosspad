@@ -2,8 +2,13 @@ import CrosspadCore
 import Foundation
 import Security
 
-/// Throwaway P-256 TLS identity for the fake tablet. Keys stay in a temporary folder.
-enum TabletTestIdentity {
+/// Throwaway TLS identity made at test time. Keys stay in a temporary folder and are deleted afterwards.
+enum TestTLSIdentity {
+    enum Key {
+        case rsa2048
+        case p256
+    }
+
     struct Material {
         var identity: SecIdentity
         var der: [UInt8]
@@ -11,25 +16,24 @@ enum TabletTestIdentity {
         var directory: URL
     }
 
-    static func make() throws -> Material {
+    static func make(key: Key, folder: String, subject: String) throws -> Material {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("crosspad-tablet-test-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("\(folder)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let key = directory.appendingPathComponent("key.pem")
+        let keyURL = directory.appendingPathComponent("key.pem")
         let cert = directory.appendingPathComponent("cert.pem")
         let p12 = directory.appendingPathComponent("id.p12")
-        try runOpenSSL([
-            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-            "-keyout", key.path, "-out", cert.path,
-            "-days", "1", "-nodes", "-subj", "/CN=crosspad-tablet-loopback",
+        try runOpenSSL(keyArguments(key) + [
+            "-keyout", keyURL.path, "-out", cert.path,
+            "-days", "1", "-nodes", "-subj", subject,
         ])
         if (try? runOpenSSL([
             "pkcs12", "-export", "-out", p12.path,
-            "-inkey", key.path, "-in", cert.path, "-passout", "pass:test",
+            "-inkey", keyURL.path, "-in", cert.path, "-passout", "pass:test",
         ])) == nil {
             try runOpenSSL([
                 "pkcs12", "-export", "-legacy", "-out", p12.path,
-                "-inkey", key.path, "-in", cert.path, "-passout", "pass:test",
+                "-inkey", keyURL.path, "-in", cert.path, "-passout", "pass:test",
             ])
         }
         let imported = try importIdentity(from: p12)
@@ -46,6 +50,15 @@ enum TabletTestIdentity {
         try? FileManager.default.removeItem(at: material.directory)
     }
 
+    private static func keyArguments(_ key: Key) -> [String] {
+        switch key {
+        case .rsa2048:
+            ["req", "-x509", "-newkey", "rsa:2048"]
+        case .p256:
+            ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"]
+        }
+    }
+
     private static func importIdentity(from url: URL) throws -> (identity: SecIdentity, certificate: SecCertificate) {
         let data = try Data(contentsOf: url)
         var items: CFArray?
@@ -59,13 +72,13 @@ enum TabletTestIdentity {
               let first = array.first,
               let identity = first[kSecImportItemIdentity as String]
         else {
-            throw TabletTestIdentityError.importFailed(status)
+            throw TestTLSIdentityError.importFailed(status)
         }
         let secIdentity = identity as! SecIdentity
         var certificate: SecCertificate?
         let certStatus = SecIdentityCopyCertificate(secIdentity, &certificate)
         guard certStatus == errSecSuccess, let certificate else {
-            throw TabletTestIdentityError.importFailed(certStatus)
+            throw TestTLSIdentityError.importFailed(certStatus)
         }
         return (secIdentity, certificate)
     }
@@ -79,7 +92,7 @@ enum TabletTestIdentity {
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            throw TabletTestIdentityError.opensslFailed(arguments.joined(separator: " "))
+            throw TestTLSIdentityError.opensslFailed(arguments.joined(separator: " "))
         }
     }
 
@@ -89,7 +102,33 @@ enum TabletTestIdentity {
     }
 }
 
-enum TabletTestIdentityError: Error {
+enum TestTLSIdentityError: Error {
     case opensslFailed(String)
     case importFailed(OSStatus)
+}
+
+enum PCTestIdentity {
+    typealias Material = TestTLSIdentity.Material
+
+    static func make() throws -> Material {
+        try TestTLSIdentity.make(
+            key: .rsa2048, folder: "crosspad-pc-test", subject: "/CN=crosspad-test-loopback")
+    }
+
+    static func destroy(_ material: Material) {
+        TestTLSIdentity.destroy(material)
+    }
+}
+
+enum TabletTestIdentity {
+    typealias Material = TestTLSIdentity.Material
+
+    static func make() throws -> Material {
+        try TestTLSIdentity.make(
+            key: .p256, folder: "crosspad-tablet-test", subject: "/CN=crosspad-tablet-loopback")
+    }
+
+    static func destroy(_ material: Material) {
+        TestTLSIdentity.destroy(material)
+    }
 }

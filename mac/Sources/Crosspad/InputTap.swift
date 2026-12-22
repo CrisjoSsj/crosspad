@@ -46,6 +46,8 @@ final class InputTap {
 
     /// False over USB: printable keys then go as HID keys, since there is no text injection.
     var typesText = true
+    /// True on the helper Wi-Fi link: ¡ and ¿ go as text. scrcpy still types those two as Spanish keys.
+    var typesEveryCharacter = false
     /// True when the connection has a virtual touchpad: trackpad scrolling then goes there.
     var usesTouchpadScroll = false
 
@@ -207,7 +209,9 @@ final class InputTap {
     private func type(_ text: String, modifiers: MacModifiers) {
         var pending = ""
         for character in text {
-            guard let key = AndroidSpanishLayout.key(for: character) else {
+            guard let key = AndroidSpanishLayout.key(
+                for: character, typingEveryCharacterAsText: typesEveryCharacter)
+            else {
                 pending.append(character)
                 continue
             }

@@ -19,6 +19,12 @@ sources=(
   "$HERE/src/app/crosspad/tablet/ServiceRecover.java"
   "$HERE/src/app/crosspad/tablet/CommandParser.java"
   "$HERE/src/app/crosspad/tablet/TabletAuth.java"
+  "$HERE/src/app/crosspad/tablet/WifiProtocol.java"
+  "$HERE/src/app/crosspad/tablet/WifiFrames.java"
+  "$HERE/src/app/crosspad/tablet/WifiServer.java"
+  "$HERE/src/app/crosspad/tablet/WifiPointer.java"
+  "$HERE/src/app/crosspad/tablet/GestureMachine.java"
+  "$HERE/src/app/crosspad/tablet/KeyboardTranslator.java"
   "$HERE/test/app/crosspad/tablet/PlayoutTest.java"
   "$HERE/test/app/crosspad/tablet/InputFramesTest.java"
   "$HERE/test/app/crosspad/tablet/EdgeEventsTest.java"
@@ -30,6 +36,13 @@ sources=(
   "$HERE/test/app/crosspad/tablet/ServiceRecoverTest.java"
   "$HERE/test/app/crosspad/tablet/CommandParserTest.java"
   "$HERE/test/app/crosspad/tablet/TabletAuthTest.java"
+  "$HERE/test/app/crosspad/tablet/WifiProtocolTest.java"
+  "$HERE/test/app/crosspad/tablet/WifiFramesTest.java"
+  "$HERE/test/app/crosspad/tablet/WifiServerTest.java"
+  "$HERE/test/app/crosspad/tablet/WifiPointerTest.java"
+  "$HERE/test/app/crosspad/tablet/GestureMachineTest.java"
+  "$HERE/test/app/crosspad/tablet/KeyboardTranslatorTest.java"
+  "$HERE/test/app/crosspad/tablet/WifiHarness.java"
 )
 javac --release 17 -encoding UTF-8 -d "$OUT" "${sources[@]}"
 java -cp "$OUT" app.crosspad.tablet.PlayoutTest
@@ -43,3 +56,9 @@ java -cp "$OUT" app.crosspad.tablet.HomeStatusTest
 java -cp "$OUT" app.crosspad.tablet.ServiceRecoverTest
 java -cp "$OUT" app.crosspad.tablet.CommandParserTest
 java -cp "$OUT" app.crosspad.tablet.TabletAuthTest
+java -cp "$OUT" app.crosspad.tablet.WifiProtocolTest
+java -cp "$OUT" app.crosspad.tablet.WifiFramesTest
+java -cp "$OUT" app.crosspad.tablet.WifiServerTest
+java -cp "$OUT" app.crosspad.tablet.WifiPointerTest
+java -cp "$OUT" app.crosspad.tablet.GestureMachineTest
+java -cp "$OUT" app.crosspad.tablet.KeyboardTranslatorTest

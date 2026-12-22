@@ -1,0 +1,542 @@
+package app.crosspad.tablet;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.file.Files;
+import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+/** JVM tests for the Wi-Fi TLS server: handshake, frames, replacement and timeouts. */
+public final class WifiServerTest {
+    private static final char[] PASSWORD = "test-only".toCharArray();
+    private static int failures;
+
+    public static void main(String[] args) throws Exception {
+        File dir = Files.createTempDirectory("crosspad-wifi").toFile();
+        File store = new File(dir, "server.p12");
+        generateCertificate(store);
+        SSLContext serverContext = serverContext(store);
+        byte[] fingerprint = fingerprint(store);
+        byte[] key = range(0x00, 0x1F);
+
+        handshakeAndGreeting(serverContext, fingerprint, key);
+        framesSplitAcrossReads(serverContext, fingerprint, key);
+        wrongProofClosesWithoutAWord(serverContext, fingerprint, key);
+        noKeyClosesAfterTheHello(serverContext, fingerprint);
+        newestProvenClientReplacesTheOld(serverContext, fingerprint, key);
+        fifthUnprovenConnectionIsRefused(serverContext, fingerprint, key);
+        silenceEndsTheLink(serverContext, fingerprint, key);
+        handshakeTimeoutCloses(serverContext, fingerprint, key);
+        helloSendsTheGreetingAgain(serverContext, fingerprint, key);
+        cleanStopClosesTheClient(serverContext, fingerprint, key);
+        unknownTypeClosesTheLink(serverContext, fingerprint, key);
+        repeatedNonceProofIsRejected(serverContext, fingerprint, key);
+
+        deleteTree(dir);
+        if (failures > 0) {
+            System.out.println(failures + " FAILED");
+            System.exit(1);
+        }
+        System.out.println("All WifiServer tests passed");
+    }
+
+    private static void handshakeAndGreeting(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            Client client = harness.connect();
+            client.handshake(key, fingerprint);
+            byte[] greeting = client.read(7);
+            checkBytes("greeting", greeting, EdgeEvents.greeting(true));
+            check("linked", harness.linked.await(1, TimeUnit.SECONDS) ? 1 : 0, 1);
+            client.close();
+        }
+    }
+
+    private static void framesSplitAcrossReads(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            Client client = harness.connect();
+            client.handshake(key, fingerprint);
+            client.read(7);
+            byte[] frame = WifiFrames.encode(WifiFrames.TYPE_COMMAND, new byte[] {0x24});
+            client.out.write(frame, 0, 1);
+            client.out.flush();
+            Thread.sleep(30);
+            client.out.write(frame, 1, frame.length - 1);
+            client.out.flush();
+            check("split command", harness.awaitCommand(0x24) ? 1 : 0, 1);
+            client.close();
+        }
+    }
+
+    private static void wrongProofClosesWithoutAWord(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            Client client = harness.connect();
+            byte[] hello = client.read(37);
+            check("hello magic", hello[0], 'C');
+            byte[] macNonce = range(0x40, 0x5F);
+            client.out.write(macNonce);
+            client.out.write(new byte[32]);
+            client.out.flush();
+            check("closed after wrong proof", client.readOrEnd(1) ? 1 : 0, 1);
+            check("never linked", harness.listener.linked ? 1 : 0, 0);
+            client.close();
+        }
+    }
+
+    private static void noKeyClosesAfterTheHello(SSLContext context, byte[] fingerprint)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, null, 2000, 2000)) {
+            Client client = harness.connect();
+            byte[] hello = client.read(37);
+            check("no key flag", hello[4], 0);
+            check("closed with no key", client.readOrEnd(1) ? 1 : 0, 1);
+            client.close();
+        }
+    }
+
+    private static void newestProvenClientReplacesTheOld(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            Client first = harness.connect();
+            first.handshake(key, fingerprint);
+            first.read(7);
+            Client second = harness.connect();
+            second.handshake(key, fingerprint);
+            second.read(7);
+            check("old client closed", first.readOrEnd(1) ? 1 : 0, 1);
+            second.out.write(WifiFrames.encode(WifiFrames.TYPE_CURSOR, new byte[] {1}));
+            second.out.flush();
+            check("new client owns the cursor", harness.awaitCursor(true) ? 1 : 0, 1);
+            first.close();
+            second.close();
+        }
+    }
+
+    private static void fifthUnprovenConnectionIsRefused(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 4000, 4000)) {
+            Client[] parked = new Client[4];
+            for (int i = 0; i < 4; i++) {
+                parked[i] = harness.connect();
+                parked[i].read(37);
+            }
+            boolean refused;
+            try {
+                Client fifth = harness.connect();
+                refused = fifth.readOrEnd(1);
+                fifth.close();
+            } catch (Exception e) {
+                refused = true;
+            }
+            check("fifth closed", refused ? 1 : 0, 1);
+            for (Client client : parked) {
+                client.close();
+            }
+        }
+    }
+
+    private static void silenceEndsTheLink(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 250)) {
+            Client client = harness.connect();
+            client.handshake(key, fingerprint);
+            client.read(7);
+            check("silence lost", harness.lost.await(2, TimeUnit.SECONDS) ? 1 : 0, 1);
+            client.close();
+        }
+    }
+
+    private static void handshakeTimeoutCloses(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 250, 2000)) {
+            Client client = harness.connect();
+            client.read(37);
+            check("handshake timeout", client.readOrEnd(1) ? 1 : 0, 1);
+            client.close();
+        }
+    }
+
+    private static void helloSendsTheGreetingAgain(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            Client client = harness.connect();
+            client.handshake(key, fingerprint);
+            client.read(7);
+            client.out.write(WifiFrames.encode(WifiFrames.TYPE_COMMAND, new byte[] {0x01}));
+            client.out.flush();
+            checkBytes("hello greeting", client.read(7), EdgeEvents.greeting(true));
+            client.close();
+        }
+    }
+
+    private static void cleanStopClosesTheClient(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        Harness harness = Harness.start(context, fingerprint, key, 2000, 2000);
+        Client client = harness.connect();
+        client.handshake(key, fingerprint);
+        client.read(7);
+        harness.server.stop();
+        check("stop closes client", client.readOrEnd(1) ? 1 : 0, 1);
+        client.close();
+        harness.close();
+    }
+
+    private static void unknownTypeClosesTheLink(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            Client client = harness.connect();
+            client.handshake(key, fingerprint);
+            client.read(7);
+            client.out.write(new byte[] {10, 0, 0});
+            client.out.flush();
+            check("unknown type lost", harness.lost.await(2, TimeUnit.SECONDS) ? 1 : 0, 1);
+            client.close();
+        }
+    }
+
+    /** Error guessing: a proof bound to a previous tablet nonce cannot be replayed. */
+    private static void repeatedNonceProofIsRejected(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        try (Harness harness = Harness.start(context, fingerprint, key, 2000, 2000)) {
+            Client first = harness.connect();
+            byte[] firstHello = first.read(37);
+            byte[] firstTabletNonce = Arrays.copyOfRange(firstHello, 5, 37);
+            byte[] macNonce = range(0x40, 0x5F);
+            first.out.write(macNonce);
+            first.out.write(WifiProtocol.macProof(key, firstTabletNonce, macNonce, fingerprint));
+            first.out.flush();
+            first.read(32);
+            first.read(7);
+            first.close();
+            Client replay = harness.connect();
+            byte[] secondHello = replay.read(37);
+            byte[] secondTabletNonce = Arrays.copyOfRange(secondHello, 5, 37);
+            if (Arrays.equals(firstTabletNonce, secondTabletNonce)) {
+                fail("tablet nonce was reused");
+            }
+            replay.out.write(macNonce);
+            replay.out.write(WifiProtocol.macProof(key, firstTabletNonce, macNonce, fingerprint));
+            replay.out.flush();
+            check("replayed proof closed", replay.readOrEnd(1) ? 1 : 0, 1);
+            replay.close();
+        }
+    }
+
+    private static void generateCertificate(File store) throws Exception {
+        Process process = new ProcessBuilder(
+                "keytool", "-genkeypair", "-alias", "crosspad", "-keyalg", "EC",
+                "-groupname", "secp256r1", "-keystore", store.getAbsolutePath(),
+                "-storetype", "PKCS12", "-storepass", new String(PASSWORD),
+                "-keypass", new String(PASSWORD), "-dname", "CN=CrosspadTest",
+                "-validity", "2", "-noprompt")
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        if (process.waitFor() != 0) {
+            throw new IllegalStateException("keytool failed");
+        }
+    }
+
+    private static SSLContext serverContext(File store) throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("PKCS12");
+        try (InputStream in = Files.newInputStream(store.toPath())) {
+            keyStore.load(in, PASSWORD);
+        }
+        KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(keyStore, PASSWORD);
+        SSLContext context = SSLContext.getInstance("TLSv1.3");
+        context.init(keys.getKeyManagers(), null, null);
+        return context;
+    }
+
+    private static byte[] fingerprint(File store) throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("PKCS12");
+        try (InputStream in = Files.newInputStream(store.toPath())) {
+            keyStore.load(in, PASSWORD);
+        }
+        return WifiProtocol.fingerprint(keyStore.getCertificate("crosspad").getEncoded());
+    }
+
+    private static SSLSocket clientSocket(int port) throws Exception {
+        SSLContext context = SSLContext.getInstance("TLSv1.3");
+        context.init(null, new TrustManager[] {new X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) {
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) {
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return new X509Certificate[0];
+            }
+        }}, new SecureRandom());
+        SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket();
+        socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+        socket.setEnabledProtocols(new String[] {"TLSv1.3"});
+        socket.startHandshake();
+        socket.setSoTimeout(3000);
+        return socket;
+    }
+
+    private static byte[] range(int from, int to) {
+        byte[] bytes = new byte[to - from + 1];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) (from + i);
+        }
+        return bytes;
+    }
+
+    private static void deleteTree(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteTree(child);
+            }
+        }
+        file.delete();
+    }
+
+    private static void checkBytes(String name, byte[] actual, byte[] expected) {
+        if (!Arrays.equals(actual, expected)) {
+            fail(name);
+        }
+    }
+
+    private static void check(String name, long actual, long expected) {
+        if (actual != expected) {
+            fail(name + ": expected " + expected + " but was " + actual);
+        }
+    }
+
+    private static void fail(String message) {
+        failures++;
+        System.out.println("FAIL " + message);
+    }
+
+    private static final class Harness implements AutoCloseable {
+        final WifiServer server;
+        final RecordingListener listener;
+        final CountDownLatch linked = new CountDownLatch(1);
+        final CountDownLatch lost = new CountDownLatch(1);
+        final int port;
+
+        private Harness(WifiServer server, RecordingListener listener, int port) {
+            this.server = server;
+            this.listener = listener;
+            this.port = port;
+        }
+
+        static Harness start(SSLContext context, byte[] fingerprint, byte[] key,
+                int handshakeMs, int silenceMs) throws IOException {
+            ServerSocket probe = new ServerSocket();
+            probe.bind(new InetSocketAddress("127.0.0.1", 0));
+            int port = probe.getLocalPort();
+            probe.close();
+            RecordingListener listener = new RecordingListener();
+            WifiServer server = new WifiServer(
+                    () -> open(context, port),
+                    new WifiServer.Keys() {
+                        @Override
+                        public boolean hasKey() {
+                            return key != null;
+                        }
+
+                        @Override
+                        public byte[] hmac(byte[]... parts) {
+                            return key == null ? null : WifiProtocol.hmac(key, parts);
+                        }
+                    },
+                    fingerprint,
+                    listener,
+                    handshakeMs,
+                    silenceMs);
+            Harness harness = new Harness(server, listener, port);
+            listener.harness = harness;
+            server.start();
+            return harness;
+        }
+
+        Client connect() throws Exception {
+            return new Client(clientSocket(port));
+        }
+
+        boolean awaitCommand(int command) throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < deadline) {
+                if (listener.commands.contains(command)) {
+                    return true;
+                }
+                Thread.sleep(20);
+            }
+            return false;
+        }
+
+        boolean awaitCursor(boolean value) throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (System.nanoTime() < deadline) {
+                if (listener.cursor != null && listener.cursor == value) {
+                    return true;
+                }
+                Thread.sleep(20);
+            }
+            return false;
+        }
+
+        @Override
+        public void close() {
+            server.stop();
+        }
+
+        private static ServerSocket open(SSLContext context, int port) throws IOException {
+            SSLServerSocket socket = (SSLServerSocket) context.getServerSocketFactory().createServerSocket();
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress("127.0.0.1", port));
+            socket.setEnabledProtocols(new String[] {"TLSv1.3"});
+            return socket;
+        }
+    }
+
+    private static final class RecordingListener implements WifiServer.Listener {
+        Harness harness;
+        volatile boolean linked;
+        volatile Boolean cursor;
+        final List<Integer> commands = new CopyOnWriteArrayList<>();
+
+        @Override
+        public byte[] greeting() {
+            return EdgeEvents.greeting(true);
+        }
+
+        @Override
+        public void onLinked() {
+            linked = true;
+            if (harness != null) {
+                harness.linked.countDown();
+            }
+        }
+
+        @Override
+        public void onLost() {
+            if (harness != null) {
+                harness.lost.countDown();
+            }
+        }
+
+        @Override
+        public void onCommand(int command) {
+            commands.add(command);
+        }
+
+        @Override
+        public void onMouse(long sentMicros, byte[] report) {
+        }
+
+        @Override
+        public void onKeyboard(byte[] report) {
+        }
+
+        @Override
+        public void onTouchpad(byte[] report) {
+        }
+
+        @Override
+        public void onText(String text) {
+        }
+
+        @Override
+        public void onClipboard(String text) {
+        }
+
+        @Override
+        public void onHeartbeat(long sentMicros) {
+        }
+
+        @Override
+        public void onCursor(boolean tabletHasCursor) {
+            cursor = tabletHasCursor;
+        }
+
+        @Override
+        public void onBufferMillis(int millis) {
+        }
+    }
+
+    private static final class Client {
+        final SSLSocket socket;
+        final InputStream in;
+        final OutputStream out;
+
+        Client(SSLSocket socket) throws IOException {
+            this.socket = socket;
+            this.in = socket.getInputStream();
+            this.out = socket.getOutputStream();
+        }
+
+        void handshake(byte[] key, byte[] fingerprint) throws IOException {
+            byte[] hello = read(37);
+            byte[] tabletNonce = Arrays.copyOfRange(hello, 5, 37);
+            byte[] macNonce = range(0x40, 0x5F);
+            out.write(macNonce);
+            out.write(WifiProtocol.macProof(key, tabletNonce, macNonce, fingerprint));
+            out.flush();
+            byte[] proof = read(32);
+            byte[] expected = WifiProtocol.tabletProof(key, tabletNonce, macNonce, fingerprint);
+            if (!WifiProtocol.sameProof(expected, proof)) {
+                throw new IOException("tablet proof mismatch");
+            }
+        }
+
+        byte[] read(int size) throws IOException {
+            byte[] data = new byte[size];
+            int offset = 0;
+            while (offset < size) {
+                int read = in.read(data, offset, size - offset);
+                if (read < 0) {
+                    throw new IOException("ended");
+                }
+                offset += read;
+            }
+            return data;
+        }
+
+        boolean readOrEnd(int size) {
+            try {
+                byte[] data = new byte[size];
+                int read = in.read(data);
+                return read < 0;
+            } catch (IOException e) {
+                return true;
+            }
+        }
+
+        void close() {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+}

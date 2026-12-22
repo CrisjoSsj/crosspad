@@ -51,6 +51,40 @@ If the tablet is already in accessory mode but the helper does not answer (its a
 - `ScrcpySession`: the user's scrcpy-server for the HID keyboard, text injection and clipboard;
 - `InputSession`: Crosspad's own `InputServer` (run from the helper APK with `app_process`), which owns the mouse and replays timed reports through a jitter buffer (`Playout.java`), with heartbeats to keep the tablet's Wi-Fi radio awake.
 
+### Crosspad's own Wi-Fi link (no developer options)
+
+The helper listens on TCP port 47812, on the address of the tablet's Wi-Fi network only, while its accessibility service runs. It announces `_crosspad-tablet._tcp` with the generic name `Crosspad` and no TXT data. The Mac connects to the announced address, or to the last one that worked when the network blocks mDNS. Android gives an app no virtual mouse without adb, so the helper draws the pointer in an accessibility overlay and turns what it receives into gestures, global actions and text.
+
+**Channel.** TLS 1.3. The tablet presents a self-signed P-256 certificate kept in the Android Keystore; the Mac does not ask the system to trust it, and reads its SHA-256 fingerprint (of the DER bytes) for the proofs below. Then, before anything else:
+
+1. Tablet → Mac: `CPW1`, one byte (1 has a key, 0 has none) and a fresh 32-byte tablet nonce. With 0, the tablet closes.
+2. Mac → tablet: a fresh 32-byte Mac nonce and `HMAC-SHA256(key, "crosspad-wifi-mac-v1" || tablet nonce || Mac nonce || fingerprint)`.
+3. Tablet → Mac, only if that proof is right: `HMAC-SHA256(key, "crosspad-wifi-tablet-v1" || tablet nonce || Mac nonce || fingerprint)`. Otherwise it closes without a word.
+
+The key is the one given over the cable. Both proofs cover the certificate, so somebody in the middle, who needs a certificate of their own, cannot pass them on. Proofs are compared in constant time. The handshake has 5 seconds; at most four unproven connections are open at once, and a newly proven Mac replaces the previous one.
+
+Test vector: key `00…1f`, tablet nonce `20…3f`, Mac nonce `40…5f`, fingerprint `60…7f` give the Mac proof `52c29b0e99da503e5a8743b2afdcab9130a867b687a1c6ed11d324f277afca54` and the tablet proof `5da808cfeb5f57573b86a5cc60c653643cdfd83590c435612e975b2bf88640e0`.
+
+**Tablet → Mac** after the proofs: the helper link protocol below, unchanged, starting with the greeting.
+
+**Mac → tablet**: frames of a type byte, a big-endian `u16` length and that many bytes. An unknown type or a wrong length closes the link.
+
+| Type | Payload | Meaning |
+| --- | --- | --- |
+| 1 | 1 byte | A `HelperCommand`. `0x40` and `0x41` are refused here |
+| 2 | `u64` send time in µs, 5-byte HID mouse report | Pointer motion, wheel and buttons |
+| 3 | 8-byte HID keyboard report | Keys that are not typed text, and shortcuts |
+| 4 | 17-byte HID touchpad report | Two-finger scrolling |
+| 5 | UTF-8, up to 65,535 bytes | Text to type |
+| 6 | UTF-8, up to 65,535 bytes | Text for the tablet's clipboard |
+| 7 | `u64` send time in µs | Keeps the Wi-Fi radio awake |
+| 8 | 1 byte | 1: the tablet has the cursor; 0: it no longer has it |
+| 9 | `u16` | Motion buffer in ms |
+
+The Mac says hello every second (`LinkHeartbeat`) and the tablet greets back. Three seconds without a byte ends the link on either side. When the link ends, on frame 8 with 0, and when the tablet is switched off, the helper lifts every finger and key, hides its pointer and gives the on-screen keyboard back.
+
+What this link cannot do, because Android keeps it for adb or a real mouse: hover effects, a true right click (it is a long press), the tablet's clipboard on the Mac, and most keys outside a text field.
+
 ## Helper link protocol
 
 The same bytes on both transports (`EdgeEvents.java`, `EdgeEventDecoder.swift`):

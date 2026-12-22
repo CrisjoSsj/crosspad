@@ -130,13 +130,8 @@ final class PCConnection: @unchecked Sendable {
     }
 
     private static func parameters(pinState: PinState, queue: DispatchQueue) -> NWParameters {
-        let tls = NWProtocolTLS.Options()
-        let security = tls.securityProtocolOptions
-        sec_protocol_options_set_min_tls_protocol_version(security, .TLSv13)
-        sec_protocol_options_set_max_tls_protocol_version(security, .TLSv13)
-        // Pin the leaf ourselves. A true result here is not the system's trust decision.
-        sec_protocol_options_set_verify_block(security, { _, trust, complete in
-            guard let der = leafDER(from: trust) else {
+        LocalTLS.clientParameters(queue: queue) { trust, complete in
+            guard let der = LocalTLS.leafDER(from: trust) else {
                 pinState.rejected = true
                 complete(false)
                 return
@@ -145,19 +140,7 @@ final class PCConnection: @unchecked Sendable {
             let accepted = PCCertificatePin.accepts(der: der, pinned: pinState.pinned)
             pinState.rejected = !accepted
             complete(accepted)
-        }, queue)
-        let tcp = NWProtocolTCP.Options()
-        tcp.noDelay = true
-        tcp.connectionTimeout = 5
-        return NWParameters(tls: tls, tcp: tcp)
-    }
-
-    private static func leafDER(from trust: sec_trust_t) -> [UInt8]? {
-        let secTrust = sec_trust_copy_ref(trust).takeRetainedValue()
-        guard let chain = SecTrustCopyCertificateChain(secTrust) as? [SecCertificate],
-              let leaf = chain.first
-        else { return nil }
-        return Array(SecCertificateCopyData(leaf) as Data)
+        }
     }
 }
 

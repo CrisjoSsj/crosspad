@@ -32,8 +32,7 @@ final class InputSession: @unchecked Sendable {
     private var port: UInt16?
     private var heartbeat: DispatchSourceTimer?
     private let awakeLock = NSLock()
-    /// Uptime (ns) until which heartbeats are sent; 0 means the radio may sleep.
-    private var awakeUntil: UInt64 = 0
+    private var radio = RadioAwake()
 
     init(adb: Adb) {
         self.adb = adb
@@ -77,19 +76,17 @@ final class InputSession: @unchecked Sendable {
 
     /// Keeps the tablet radio awake for at least `seconds` from now (pointer near the edge).
     func keepAwake(forSeconds seconds: Double) {
-        let until = Self.now() + UInt64(seconds * 1_000_000_000)
-        awakeLock.withLock { awakeUntil = max(awakeUntil, until) }
+        awakeLock.withLock { radio.keepAwake(forSeconds: seconds, now: Self.now()) }
     }
 
     /// While the tablet has the cursor the radio never sleeps.
     func keepAwakeUntilReleased() {
-        awakeLock.withLock { awakeUntil = .max }
+        awakeLock.withLock { radio.keepAwakeUntilReleased() }
     }
 
     /// After returning to the Mac, keep it awake a few seconds in case the cursor comes back.
     func allowSleep(afterSeconds seconds: Double) {
-        let until = Self.now() + UInt64(seconds * 1_000_000_000)
-        awakeLock.withLock { awakeUntil = until }
+        awakeLock.withLock { radio.allowSleep(afterSeconds: seconds, now: Self.now()) }
     }
 
     /// Pins the tablet pointer against its return edge (inside the strip), then steps just out of it,
@@ -119,7 +116,7 @@ final class InputSession: @unchecked Sendable {
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             let now = Self.now()
-            if awakeLock.withLock({ now < awakeUntil }) {
+            if awakeLock.withLock({ radio.isAwake(now: now) }) {
                 socket.send(InputFrame.heartbeat(sentMicros: now / 1000))
             }
         }

@@ -71,7 +71,7 @@ final class TabletDevice: SharedDevice {
             readyEdge: ready)
     }
 
-    init(adb: Adb, preferences: Preferences) {
+    init(adb: Adb?, preferences: Preferences) {
         self.preferences = preferences
         connector = TabletConnector(adb: adb, preferences: preferences)
         bridge = Bridge(enabled: preferences.isEnabled)
@@ -253,6 +253,9 @@ final class TabletDevice: SharedDevice {
                 preferences.lastWirelessAddress = links.serial
             }
         }
+        if let wifi = connection as? TabletWifiConnection, let host = wifi.connectedHost {
+            preferences.lastTabletWifiHost = host
+        }
         Log.app.notice("Tablet connected over \(connection.summary, privacy: .public)")
         if let name = connection.deviceName {
             preferences.tabletName = name
@@ -403,6 +406,14 @@ final class TabletDevice: SharedDevice {
             case .helperNotRunning: break
             }
         }
+        if let wifi = error as? TabletWifiError {
+            switch wifi {
+            case .noKey: return TabletAuth.noKeyArrangement
+            case .proofFailed: return TabletAuth.proofFailedArrangement
+            case .localNetworkDenied: return TabletLinkChooser.localNetworkDeniedStatus
+            case .noTablet, .helperNotAnswering: break
+            }
+        }
         return TabletLinkChooser.missingStatus(for: mode, hasKey: TabletKeyStore.hasKey)
     }
 
@@ -412,6 +423,14 @@ final class TabletDevice: SharedDevice {
             case .noKey: return TabletAuth.noKeyStatus
             case .proofFailed: return TabletAuth.proofFailedStatus
             case .helperNotRunning: break
+            }
+        }
+        if let wifi = error as? TabletWifiError {
+            switch wifi {
+            case .noKey: return TabletAuth.noKeyStatus
+            case .proofFailed: return TabletAuth.proofFailedStatus
+            case .localNetworkDenied: return TabletLinkChooser.localNetworkDeniedStatus
+            case .noTablet, .helperNotAnswering: break
             }
         }
         switch error as? UsbAccessoryError {

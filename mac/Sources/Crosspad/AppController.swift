@@ -33,7 +33,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
 
     var macHasCursor: Bool { cursorOwner.holder == nil && preferences.isEnabled }
 
-    init(adb: Adb) {
+    init(adb: Adb?) {
         let displays = AppController.displayBounds()
         macEdge = MacEdge(displays: displays)
         tablet = TabletDevice(adb: adb, preferences: preferences)

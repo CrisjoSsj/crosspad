@@ -14,6 +14,7 @@ struct Preferences {
     private static let tabletNameKey = "tabletName"
     private static let linkModeKey = "tabletLinkMode"
     private static let wirelessSerialKey = "lastWirelessSerial"
+    private static let tabletWifiHostKey = "lastTabletWifiHost"
     private static let pcPlacementKey = "pcPlacement"
     private static let pcNameKey = "pcName"
     private static let pcPairedKey = "pcPaired"
@@ -45,6 +46,12 @@ struct Preferences {
     var lastWirelessSerial: String? {
         get { defaults.string(forKey: Self.wirelessSerialKey) }
         nonmutating set { defaults.set(newValue, forKey: Self.wirelessSerialKey) }
+    }
+
+    /// Last host of the helper's own Wi-Fi link, used when the network blocks mDNS. Port is always 47812.
+    var lastTabletWifiHost: String? {
+        get { defaults.string(forKey: Self.tabletWifiHostKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.tabletWifiHostKey) }
     }
 
     /// Cable, Wi-Fi, or automatic. Missing key means the person has never chosen.

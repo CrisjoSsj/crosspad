@@ -1,13 +1,14 @@
 import CrosspadCore
 
 /// One way of talking to the tablet. USB accessory (AOA) is the default and needs no developer
-/// options; the adb links remain for Wi-Fi and for cables when AOA is unavailable.
+/// options. Wi-Fi uses the helper app when it is on the same network; adb remains for a cable
+/// that AOA could not open, and for a wireless debugging session that is already up.
 protocol TabletConnection: AnyObject, Sendable {
     /// Shown in the log and the menu, e.g. "cable USB".
     var summary: String { get }
     /// USB product name, or the adb model. Nil when the link did not report one.
     var deviceName: String? { get }
-    /// True for the Wi-Fi adb link.
+    /// True for Wi-Fi, whether through the helper app or through adb.
     var isWireless: Bool { get }
     /// Whether printable keys can be typed as the Mac layout's characters (scrcpy text injection).
     var typesText: Bool { get }

@@ -1,14 +1,15 @@
 import Foundation
+import Network
 import CrosspadCore
 
-/// Opens, drops and retries the tablet link. USB accessory first, then adb.
+/// Opens, drops and retries the tablet link. USB accessory first, then a live adb mouse, then the helper app.
 @MainActor
 final class TabletConnector {
     private static let reconnectDelay: Duration = .seconds(3)
     /// How often automatic mode looks for a cable that appeared while on Wi-Fi.
     private static let cableWatchInterval: Duration = .seconds(2)
 
-    private let adb: Adb
+    private let adb: Adb?
     private let preferences: Preferences
     private(set) var connection: TabletConnection?
     /// Identifies the current connection attempt so late callbacks from an old one are ignored.
@@ -32,7 +33,7 @@ final class TabletConnector {
     var retryConnect: (() -> Void)?
     var onSwitchToCable: (() -> Void)?
 
-    init(adb: Adb, preferences: Preferences) {
+    init(adb: Adb?, preferences: Preferences) {
         self.adb = adb
         self.preferences = preferences
     }
@@ -62,6 +63,7 @@ final class TabletConnector {
         let adb = self.adb
         let lastWirelessAddress = preferences.lastWirelessAddress
         let lastWirelessSerial = preferences.lastWirelessSerial
+        let lastTabletWifiHost = preferences.lastTabletWifiHost
         let smoothness = preferences.wifiSmoothness
         let mode = preferences.linkMode
         Task.detached { [weak self] in
@@ -74,7 +76,8 @@ final class TabletConnector {
             do {
                 let connection = try Self.open(
                     mode: mode, adb: adb, lastWirelessAddress: lastWirelessAddress,
-                    lastWirelessSerial: lastWirelessSerial, smoothness: smoothness,
+                    lastWirelessSerial: lastWirelessSerial, lastTabletWifiHost: lastTabletWifiHost,
+                    smoothness: smoothness,
                     onEvent: onEvent, onLost: lost,
                     onClipboard: { text in DispatchQueue.main.async { self?.onClipboard?(text) } })
                 DispatchQueue.main.async { self?.finished(connection, attempt: attempt) }
@@ -160,8 +163,10 @@ final class TabletConnector {
     }
 
     /// Opens exactly one link for the chosen mode. Wi-Fi only never touches USB accessory mode.
+    /// A missing adb never blocks the helper's own Wi-Fi link.
     nonisolated private static func open(
-        mode: TabletLinkMode, adb: Adb, lastWirelessAddress: String?, lastWirelessSerial: String?,
+        mode: TabletLinkMode, adb: Adb?, lastWirelessAddress: String?, lastWirelessSerial: String?,
+        lastTabletWifiHost: String?,
         smoothness: WifiSmoothness,
         onEvent: @escaping @Sendable (HelperEvent) -> Void, onLost: @escaping @Sendable (String) -> Void,
         onClipboard: @escaping @Sendable (String) -> Void
@@ -173,38 +178,121 @@ final class TabletConnector {
             return usb
         }
         let hasKey = TabletKeyStore.hasKey
-        func devices() -> [AdbDevice] { (try? TabletLinks.devices(adb: adb)) ?? [] }
-        func chooseAdb() -> TabletLinkChoice {
-            TabletLinkChooser.choose(
+        func devices() -> [AdbDevice] {
+            guard let adb else { return [] }
+            return (try? TabletLinks.devices(adb: adb)) ?? []
+        }
+        if let adb {
+            let choice = TabletLinkChooser.choose(
                 mode: mode, cablePresent: false, devices: devices(),
                 preferredWireless: lastWirelessSerial, hasKey: hasKey)
-        }
-        var choice = chooseAdb()
-        if choice == .unavailable, mode != .cableOnly, hasKey {
-            TabletLinks.reconnectKnownWireless(
-                adb: adb, serial: lastWirelessSerial, address: lastWirelessAddress)
-            choice = chooseAdb()
-        }
-        if case .adb(let serial) = choice, !AdbDevices.isWireless(serial) {
-            return try connectOverAdb(
-                adb: adb, serial: serial, smoothness: smoothness,
-                onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
-        }
-        let candidates = TabletLinkChooser.wirelessCandidates(
-            mode: mode, devices: devices(), preferredWireless: lastWirelessSerial, hasKey: hasKey)
-        var lastAuthError: Error?
-        for serial in candidates {
-            do {
+            if case .adb(let serial) = choice, !AdbDevices.isWireless(serial) {
                 return try connectOverAdb(
                     adb: adb, serial: serial, smoothness: smoothness,
                     onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
-            } catch {
-                lastAuthError = error
+            }
+        }
+        if mode == .cableOnly { throw TabletLinksError.noTablet }
+        if !hasKey { throw EdgeLinkError.noKey }
+
+        var lastAuthError: Error?
+        if let adb {
+            let alreadyUp = TabletLinkChooser.wirelessCandidates(
+                mode: mode, devices: devices(), preferredWireless: lastWirelessSerial, hasKey: hasKey)
+            for serial in alreadyUp {
+                do {
+                    return try connectOverAdb(
+                        adb: adb, serial: serial, smoothness: smoothness,
+                        onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
+                } catch {
+                    lastAuthError = error
+                }
+            }
+        }
+
+        do {
+            return try connectOverAppWifi(
+                lastHost: lastTabletWifiHost, smoothness: smoothness, onEvent: onEvent, onLost: onLost)
+        } catch let error as TabletWifiError where error == .localNetworkDenied {
+            throw error
+        } catch let error as TabletWifiError where error == .noKey || error == .proofFailed {
+            lastAuthError = error
+        } catch {
+            if lastAuthError == nil { lastAuthError = error }
+        }
+
+        if let adb {
+            TabletLinks.reconnectKnownWireless(
+                adb: adb, serial: lastWirelessSerial, address: lastWirelessAddress)
+            let afterReconnect = TabletLinkChooser.wirelessCandidates(
+                mode: mode, devices: devices(), preferredWireless: lastWirelessSerial, hasKey: hasKey)
+            for serial in afterReconnect {
+                do {
+                    return try connectOverAdb(
+                        adb: adb, serial: serial, smoothness: smoothness,
+                        onEvent: onEvent, onLost: onLost, onClipboard: onClipboard)
+                } catch {
+                    lastAuthError = error
+                }
             }
         }
         if let lastAuthError { throw lastAuthError }
-        if !hasKey, mode != .cableOnly { throw EdgeLinkError.noKey }
         throw TabletLinksError.noTablet
+    }
+
+    /// Browse, try each helper, then the last host that worked. A stranger that fails the proof is skipped.
+    nonisolated private static func connectOverAppWifi(
+        lastHost: String?, smoothness: WifiSmoothness,
+        onEvent: @escaping @Sendable (HelperEvent) -> Void, onLost: @escaping @Sendable (String) -> Void
+    ) throws -> TabletConnection {
+        guard let key = TabletKeyStore.load() else { throw TabletWifiError.noKey }
+        var lastError: Error = TabletWifiError.noTablet
+        var sawProofFailure = false
+        let endpoints: [NWEndpoint]
+        do {
+            endpoints = try TabletWifiDiscovery.browse()
+        } catch let error as TabletWifiError where error == .localNetworkDenied {
+            throw error
+        } catch {
+            endpoints = []
+        }
+        for endpoint in endpoints {
+            let connection = TabletWifiConnection(endpoint: endpoint, key: key, smoothness: smoothness)
+            do {
+                try connection.start(onEvent: onEvent, onLost: onLost)
+                return connection
+            } catch let error as TabletWifiError where error == .localNetworkDenied {
+                connection.stop()
+                throw error
+            } catch let error as TabletWifiError where error == .noKey || error == .proofFailed {
+                sawProofFailure = true
+                lastError = error
+                connection.stop()
+            } catch {
+                lastError = error
+                connection.stop()
+            }
+        }
+        if let lastHost, !lastHost.isEmpty {
+            let connection = TabletWifiConnection(
+                host: lastHost, port: TabletWifiAuth.port, key: key, smoothness: smoothness)
+            do {
+                try connection.start(onEvent: onEvent, onLost: onLost)
+                return connection
+            } catch let error as TabletWifiError where error == .localNetworkDenied {
+                connection.stop()
+                throw error
+            } catch let error as TabletWifiError where error == .noKey || error == .proofFailed {
+                sawProofFailure = true
+                lastError = error
+                connection.stop()
+            } catch {
+                lastError = error
+                connection.stop()
+            }
+        }
+        if sawProofFailure { throw lastError }
+        throw lastError
     }
 
     nonisolated private static func connectOverUSB(

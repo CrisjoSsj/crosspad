@@ -5,18 +5,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: AppController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        do {
-            let controller = AppController(adb: try Adb.locate())
-            self.controller = controller
-            controller.start()
-        } catch {
-            Log.app.fault("Cannot start: \(String(describing: error), privacy: .public)")
-            let alert = NSAlert()
-            alert.messageText = "Crosspad no encontró adb"
-            alert.informativeText = "Instala las herramientas de Android (platform-tools) y vuelve a abrir Crosspad."
-            alert.runModal()
-            NSApp.terminate(nil)
-        }
+        // USB and the helper's Wi-Fi link work without adb; a missing adb only skips those transports.
+        let controller = AppController(adb: try? Adb.locate())
+        self.controller = controller
+        controller.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

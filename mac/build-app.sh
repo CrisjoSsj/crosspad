@@ -55,6 +55,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSBonjourServices</key>
     <array>
         <string>_crosspad._tcp</string>
+        <string>_crosspad-tablet._tcp</string>
     </array>
 </dict>
 </plist>

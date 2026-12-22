@@ -15,8 +15,6 @@ import java.util.List;
  */
 final class GesturePlayer {
     private static final String TAG = "CrosspadGesture";
-    private static final float FLING_SECONDS = GestureQueue.FLING_MS / 1000f;
-
     private final AccessibilityService service;
     private final Handler main;
     private final GestureMachine machine;
@@ -88,18 +86,12 @@ final class GesturePlayer {
     }
 
     private GestureDescription.StrokeDescription description(GestureQueue.Stroke next) {
-        float toX = next.toX;
-        float toY = next.toY;
-        if (next.kind == GestureQueue.Kind.LIFT && next.fling) {
-            toX = Math.max(0f, next.toX + next.vx * FLING_SECONDS);
-            toY = Math.max(0f, next.toY + next.vy * FLING_SECONDS);
-        }
         Path path = new Path();
         path.moveTo(next.fromX, next.fromY);
-        if (next.fromX == toX && next.fromY == toY) {
-            path.lineTo(toX + 0.1f, toY);
-        } else {
-            path.lineTo(toX, toY);
+        // A path with only moveTo is a touch that does not move; a lineTo offset would
+        // make the next continued stroke start somewhere else.
+        if (next.fromX != next.toX || next.fromY != next.toY) {
+            path.lineTo(next.toX, next.toY);
         }
         if (next.kind == GestureQueue.Kind.DOWN || next.kind == GestureQueue.Kind.LONG_PRESS || stroke == null) {
             return new GestureDescription.StrokeDescription(path, 0, next.durationMs, next.willContinue);

@@ -44,6 +44,8 @@ public final class EdgeService extends AccessibilityService {
     private EdgeLineView line;
     private WindowManager.LayoutParams lineParams;
     private DockStripView dockStrip;
+    private boolean lineAdded;
+    private boolean dockAdded;
 
     static boolean isRunning() {
         return running != null;
@@ -211,6 +213,7 @@ public final class EdgeService extends AccessibilityService {
         lineParams = stripLayout(1, WindowManager.LayoutParams.MATCH_PARENT,
                 ReturnEdge.gravity(this), "CrosspadEdge");
         windowManager.addView(line, lineParams);
+        lineAdded = true;
         dockStrip = new DockStripView(this, rawX -> {
             if (wifiInput != null && wifiInput.tabletHasCursor()) {
                 return;
@@ -219,14 +222,17 @@ public final class EdgeService extends AccessibilityService {
         });
         windowManager.addView(dockStrip, stripLayout(WindowManager.LayoutParams.MATCH_PARENT, 1,
                 Gravity.LEFT | Gravity.BOTTOM, "CrosspadDock"));
+        dockAdded = true;
     }
 
     private void detachOverlays() {
         if (dockStrip != null) {
             dockStrip.cancelPending();
         }
-        removeIfAttached(dockStrip);
-        removeIfAttached(line);
+        removeIfAdded(dockStrip, dockAdded);
+        removeIfAdded(line, lineAdded);
+        dockAdded = false;
+        lineAdded = false;
         dockStrip = null;
         line = null;
         lineParams = null;
@@ -366,9 +372,13 @@ public final class EdgeService extends AccessibilityService {
         }
     }
 
-    private void removeIfAttached(View view) {
-        if (view != null && view.isAttachedToWindow()) {
-            getSystemService(WindowManager.class).removeView(view);
+    private void removeIfAdded(View view, boolean added) {
+        if (view != null && added) {
+            try {
+                getSystemService(WindowManager.class).removeView(view);
+            } catch (RuntimeException ignored) {
+                // The window manager already dropped it.
+            }
         }
     }
 

@@ -33,27 +33,27 @@ final class WifiServer {
     interface Listener {
         byte[] greeting();
 
-        void onLinked();
+        void onLinked(int session);
 
-        void onLost();
+        void onLost(int session);
 
-        void onCommand(int command);
+        void onCommand(int session, int command);
 
-        void onMouse(long sentMicros, byte[] report);
+        void onMouse(int session, long sentMicros, byte[] report);
 
-        void onKeyboard(byte[] report);
+        void onKeyboard(int session, byte[] report);
 
-        void onTouchpad(byte[] report);
+        void onTouchpad(int session, byte[] report);
 
-        void onText(String text);
+        void onText(int session, String text);
 
-        void onClipboard(String text);
+        void onClipboard(int session, String text);
 
-        void onHeartbeat(long sentMicros);
+        void onHeartbeat(int session, long sentMicros);
 
-        void onCursor(boolean tabletHasCursor);
+        void onCursor(int session, boolean tabletHasCursor);
 
-        void onBufferMillis(int millis);
+        void onBufferMillis(int session, int millis);
 
         /** The accept loop ended while the server was still supposed to be running. */
         void onAcceptEnded();
@@ -66,10 +66,12 @@ final class WifiServer {
     private final int handshakeMs;
     private final int silenceMs;
     private final SecureRandom random = new SecureRandom();
+    private final Object gate = new Object();
 
     private volatile boolean running;
     private volatile ServerSocket server;
-    private volatile Session proven;
+    private Session proven;
+    private int sessionSeq;
     private final List<Session> unproven = new ArrayList<>();
     private Thread acceptThread;
     private Thread watchThread;
@@ -88,13 +90,17 @@ final class WifiServer {
         this.silenceMs = silenceMs;
     }
 
-    synchronized void start() throws IOException {
-        if (running) {
-            return;
+    void start() throws IOException {
+        ServerSocket opened = sockets.open();
+        synchronized (gate) {
+            if (running) {
+                closeQuietly(opened);
+                return;
+            }
+            server = opened;
+            running = true;
         }
-        server = sockets.open();
-        running = true;
-        acceptThread = new Thread(this::acceptLoop, "crosspad-wifi-accept");
+        acceptThread = new Thread(() -> acceptLoop(opened), "crosspad-wifi-accept");
         acceptThread.setDaemon(true);
         acceptThread.start();
         watchThread = new Thread(this::watchLoop, "crosspad-wifi-watch");
@@ -103,34 +109,45 @@ final class WifiServer {
     }
 
     void send(byte[] frame) {
-        Session current = proven;
+        Session current;
+        synchronized (gate) {
+            current = proven;
+        }
         if (current != null) {
             current.enqueue(frame);
         }
     }
 
     boolean isConnected() {
-        Session current = proven;
-        return current != null && current.alive;
+        synchronized (gate) {
+            return proven != null && proven.alive;
+        }
     }
 
-    synchronized void stop() {
-        running = false;
-        ServerSocket current = server;
-        server = null;
-        if (current != null) {
-            closeQuietly(current);
-        }
-        Session client = proven;
-        proven = null;
-        if (client != null) {
-            client.close();
-        }
-        synchronized (unproven) {
-            for (Session session : unproven) {
-                session.close();
+    void stop() {
+        ServerSocket listening;
+        List<Session> closing = new ArrayList<>();
+        int lostId = 0;
+        synchronized (gate) {
+            running = false;
+            listening = server;
+            server = null;
+            if (proven != null) {
+                lostId = proven.id;
+                closing.add(proven);
+                proven = null;
             }
+            closing.addAll(unproven);
             unproven.clear();
+        }
+        if (listening != null) {
+            closeQuietly(listening);
+        }
+        for (Session session : closing) {
+            session.close();
+        }
+        if (lostId != 0) {
+            listener.onLost(lostId);
         }
         if (acceptThread != null) {
             acceptThread.interrupt();
@@ -140,11 +157,11 @@ final class WifiServer {
         }
     }
 
-    private void acceptLoop() {
+    private void acceptLoop(ServerSocket listening) {
         while (running) {
             Socket socket;
             try {
-                socket = server.accept();
+                socket = listening.accept();
             } catch (IOException e) {
                 if (running) {
                     listener.onAcceptEnded();
@@ -152,12 +169,16 @@ final class WifiServer {
                 return;
             }
             Session session = new Session(socket);
-            synchronized (unproven) {
-                if (unproven.size() >= WifiProtocol.MAX_UNPROVEN) {
-                    session.close();
-                    continue;
+            boolean accepted;
+            synchronized (gate) {
+                accepted = running && unproven.size() < WifiProtocol.MAX_UNPROVEN;
+                if (accepted) {
+                    unproven.add(session);
                 }
-                unproven.add(session);
+            }
+            if (!accepted) {
+                session.close();
+                continue;
             }
             Thread handshake = new Thread(() -> handshake(session), "crosspad-wifi-handshake");
             handshake.setDaemon(true);
@@ -192,8 +213,11 @@ final class WifiServer {
             // Greeting first: send() must not see this session until PNT1 is on the wire.
             session.writeNow(listener.greeting());
             session.socket.setSoTimeout(0);
-            becomeProven(session);
-            listener.onLinked();
+            if (!becomeProven(session)) {
+                session.close();
+                return;
+            }
+            listener.onLinked(session.id);
             readFrames(session);
         } catch (IOException e) {
             closeFailedHandshake(session);
@@ -207,25 +231,29 @@ final class WifiServer {
     private void closeFailedHandshake(Session session) {
         session.close();
         dropUnproven(session);
-        if (proven == session) {
-            lose(session);
-        }
+        lose(session);
     }
 
-    private void becomeProven(Session session) {
-        dropUnproven(session);
+    /** @return false when stop already ran; the caller then closes the session. */
+    private boolean becomeProven(Session session) {
         Session previous;
-        synchronized (this) {
+        synchronized (gate) {
+            unproven.remove(session);
+            if (!running) {
+                return false;
+            }
             previous = proven;
             proven = session;
+            session.id = ++sessionSeq;
             session.alive = true;
             session.lastHeard = System.nanoTime();
-            session.startWriter();
         }
+        session.startWriter();
         if (previous != null && previous != session) {
             previous.close();
-            listener.onLost();
+            listener.onLost(previous.id);
         }
+        return true;
     }
 
     private void readFrames(Session session) throws IOException {
@@ -251,59 +279,66 @@ final class WifiServer {
     }
 
     private void dispatch(Session session, WifiFrames.Frame frame) throws IOException {
-        switch (frame.type) {
-            case WifiFrames.TYPE_COMMAND:
-                int command = frame.payload[0] & 0xFF;
-                if (command == EdgeEvents.COMMAND_HELLO) {
-                    session.enqueue(listener.greeting());
-                } else {
-                    listener.onCommand(command);
-                }
-                break;
-            case WifiFrames.TYPE_MOUSE:
-                listener.onMouse(frame.sentMicros, slice(frame.payload, 8, 13));
-                break;
-            case WifiFrames.TYPE_KEYBOARD:
-                listener.onKeyboard(frame.payload);
-                break;
-            case WifiFrames.TYPE_TOUCHPAD:
-                listener.onTouchpad(frame.payload);
-                break;
-            case WifiFrames.TYPE_TEXT:
-                listener.onText(WifiFrames.utf8(frame.payload));
-                break;
-            case WifiFrames.TYPE_CLIPBOARD:
-                listener.onClipboard(WifiFrames.utf8(frame.payload));
-                break;
-            case WifiFrames.TYPE_HEARTBEAT:
-                listener.onHeartbeat(frame.sentMicros);
-                break;
-            case WifiFrames.TYPE_CURSOR:
-                listener.onCursor(frame.payload[0] == 1);
-                break;
-            case WifiFrames.TYPE_BUFFER:
-                listener.onBufferMillis(frame.bufferMillis);
-                break;
-            default:
-                break;
+        synchronized (gate) {
+            if (!running || proven != session || !session.alive) {
+                return;
+            }
+            switch (frame.type) {
+                case WifiFrames.TYPE_COMMAND:
+                    int command = frame.payload[0] & 0xFF;
+                    if (command == EdgeEvents.COMMAND_HELLO) {
+                        session.enqueue(listener.greeting());
+                    } else {
+                        listener.onCommand(session.id, command);
+                    }
+                    break;
+                case WifiFrames.TYPE_MOUSE:
+                    listener.onMouse(session.id, frame.sentMicros, slice(frame.payload, 8, 13));
+                    break;
+                case WifiFrames.TYPE_KEYBOARD:
+                    listener.onKeyboard(session.id, frame.payload);
+                    break;
+                case WifiFrames.TYPE_TOUCHPAD:
+                    listener.onTouchpad(session.id, frame.payload);
+                    break;
+                case WifiFrames.TYPE_TEXT:
+                    listener.onText(session.id, WifiFrames.utf8(frame.payload));
+                    break;
+                case WifiFrames.TYPE_CLIPBOARD:
+                    listener.onClipboard(session.id, WifiFrames.utf8(frame.payload));
+                    break;
+                case WifiFrames.TYPE_HEARTBEAT:
+                    listener.onHeartbeat(session.id, frame.sentMicros);
+                    break;
+                case WifiFrames.TYPE_CURSOR:
+                    listener.onCursor(session.id, frame.payload[0] == 1);
+                    break;
+                case WifiFrames.TYPE_BUFFER:
+                    listener.onBufferMillis(session.id, frame.bufferMillis);
+                    break;
+                default:
+                    break;
+            }
         }
     }
 
     private void lose(Session session) {
         boolean ours;
-        synchronized (this) {
+        int id;
+        synchronized (gate) {
             ours = proven == session;
+            id = session.id;
             if (ours) {
                 proven = null;
             }
         }
         if (ours) {
-            listener.onLost();
+            listener.onLost(id);
         }
     }
 
     private void dropUnproven(Session session) {
-        synchronized (unproven) {
+        synchronized (gate) {
             unproven.remove(session);
         }
     }
@@ -311,21 +346,29 @@ final class WifiServer {
     private void watchLoop() {
         while (running) {
             long now = System.nanoTime();
-            Session current = proven;
-            if (current != null && current.alive
-                    && now - current.lastHeard > silenceMs * 1_000_000L) {
-                current.close();
-                lose(current);
-            }
-            synchronized (unproven) {
+            Session silent = null;
+            List<Session> expired = new ArrayList<>();
+            synchronized (gate) {
+                Session current = proven;
+                if (current != null && current.alive
+                        && now - current.lastHeard > silenceMs * 1_000_000L) {
+                    silent = current;
+                }
                 Iterator<Session> iterator = unproven.iterator();
                 while (iterator.hasNext()) {
                     Session session = iterator.next();
                     if (!session.alive || now - session.started > handshakeMs * 1_000_000L) {
-                        session.close();
+                        expired.add(session);
                         iterator.remove();
                     }
                 }
+            }
+            if (silent != null) {
+                silent.close();
+                lose(silent);
+            }
+            for (Session session : expired) {
+                session.close();
             }
             try {
                 Thread.sleep(50);
@@ -371,6 +414,7 @@ final class WifiServer {
         final ConcurrentLinkedQueue<byte[]> writes = new ConcurrentLinkedQueue<>();
         volatile boolean alive = true;
         volatile long lastHeard = started;
+        int id;
         Thread writer;
 
         Session(Socket socket) {

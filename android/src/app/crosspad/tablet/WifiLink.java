@@ -49,6 +49,7 @@ final class WifiLink {
     private final NsdManager nsd;
     private final WifiRetry retry = new WifiRetry();
     private final Runnable retryBind = this::retryIfStillUp;
+    private final SessionGate sessions = new SessionGate();
 
     private WifiServer server;
     private InetAddress boundAddress;
@@ -315,7 +316,13 @@ final class WifiLink {
                     LockSupport.parkNanos(wait);
                 }
                 byte[] report = next.report;
-                main.post(() -> input.onMouse(report));
+                int session = next.session;
+                int visit = next.visit;
+                main.post(() -> {
+                    if (sessions.acceptsMouse(session, visit)) {
+                        input.onMouse(report);
+                    }
+                });
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -329,60 +336,104 @@ final class WifiLink {
         }
 
         @Override
-        public void onLinked() {
+        public void onLinked(int session) {
+            sessions.begin(session);
             CrosspadTileService.refresh(context);
         }
 
         @Override
-        public void onLost() {
+        public void onLost(int session) {
+            sessions.end(session);
             mouseQueue.clear();
-            main.post(input::onLinkLost);
+            main.post(() -> {
+                // A newer session may already be live; do not tear that one down.
+                if (sessions.idle()) {
+                    input.onLinkLost();
+                }
+            });
             CrosspadTileService.refresh(context);
         }
 
         @Override
-        public void onCommand(int command) {
-            host.onCommand(command);
+        public void onCommand(int session, int command) {
+            if (sessions.accepts(session)) {
+                host.onCommand(command);
+            }
         }
 
         @Override
-        public void onMouse(long sentMicros, byte[] report) {
+        public void onMouse(int session, long sentMicros, byte[] report) {
+            if (!sessions.accepts(session)) {
+                return;
+            }
             long arrival = System.nanoTime();
-            mouseQueue.add(new Scheduled(playout.schedule(sentMicros * 1000, arrival), report));
+            mouseQueue.add(new Scheduled(playout.schedule(sentMicros * 1000, arrival),
+                    report, session, sessions.visit()));
         }
 
         @Override
-        public void onKeyboard(byte[] report) {
-            main.post(() -> input.onKeyboard(report));
+        public void onKeyboard(int session, byte[] report) {
+            main.post(() -> {
+                if (sessions.accepts(session)) {
+                    input.onKeyboard(report);
+                }
+            });
         }
 
         @Override
-        public void onTouchpad(byte[] report) {
-            main.post(() -> input.onTouchpad(report));
+        public void onTouchpad(int session, byte[] report) {
+            main.post(() -> {
+                if (sessions.accepts(session)) {
+                    input.onTouchpad(report);
+                }
+            });
         }
 
         @Override
-        public void onText(String text) {
-            main.post(() -> input.onText(text));
+        public void onText(int session, String text) {
+            main.post(() -> {
+                if (sessions.accepts(session)) {
+                    input.onText(text);
+                }
+            });
         }
 
         @Override
-        public void onClipboard(String text) {
-            main.post(() -> input.onClipboard(text));
+        public void onClipboard(int session, String text) {
+            main.post(() -> {
+                if (sessions.accepts(session)) {
+                    input.onClipboard(text);
+                }
+            });
         }
 
         @Override
-        public void onHeartbeat(long sentMicros) {
-            playout.observe(sentMicros * 1000, System.nanoTime());
+        public void onHeartbeat(int session, long sentMicros) {
+            if (sessions.accepts(session)) {
+                playout.observe(sentMicros * 1000, System.nanoTime());
+            }
         }
 
         @Override
-        public void onCursor(boolean tabletHasCursor) {
-            main.post(() -> input.onCursor(tabletHasCursor));
+        public void onCursor(int session, boolean tabletHasCursor) {
+            if (!sessions.accepts(session)) {
+                return;
+            }
+            if (!tabletHasCursor) {
+                sessions.left();
+            }
+            main.post(() -> {
+                if (sessions.accepts(session)) {
+                    input.onCursor(tabletHasCursor);
+                }
+            });
         }
 
         @Override
-        public void onBufferMillis(int millis) {
+        public void onBufferMillis(int session, int millis) {
+            if (!sessions.accepts(session)) {
+                return;
+            }
             int buffer = millis <= 0 ? DEFAULT_BUFFER_MS : millis;
             playout = new Playout(buffer * MS, CATCH_UP_SPACING, DELAY_WINDOW);
         }
@@ -404,10 +455,14 @@ final class WifiLink {
     private static final class Scheduled {
         final long at;
         final byte[] report;
+        final int session;
+        final int visit;
 
-        Scheduled(long at, byte[] report) {
+        Scheduled(long at, byte[] report, int session, int visit) {
             this.at = at;
             this.report = report;
+            this.session = session;
+            this.visit = visit;
         }
     }
 }

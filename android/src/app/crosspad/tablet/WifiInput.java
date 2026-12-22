@@ -38,7 +38,8 @@ final class WifiInput {
     private WifiPointer pointer;
     private PointerView pointerView;
     private boolean tabletHasCursor;
-    private boolean keyboardHidden;
+    private boolean pointerAdded;
+    private final KeyboardMode keyboardMode;
     private Runnable pendingDock;
     private final DockVisit dockVisit = new DockVisit();
     private final Runnable endWheel = this::endWheelSwipe;
@@ -49,6 +50,17 @@ final class WifiInput {
         this.host = host;
         this.player = new GesturePlayer(service, main, gestures, this::releaseAll);
         this.keyboard = new KeyboardPlayer(service, main);
+        this.keyboardMode = new KeyboardMode(new KeyboardMode.Control() {
+            @Override
+            public int getShowMode() {
+                return service.getSoftKeyboardController().getShowMode();
+            }
+
+            @Override
+            public boolean setShowMode(int mode) {
+                return service.getSoftKeyboardController().setShowMode(mode);
+            }
+        });
         rebuildPointer();
     }
 
@@ -160,14 +172,11 @@ final class WifiInput {
     }
 
     private void hideKeyboard(boolean hide) {
-        if (hide == keyboardHidden) {
-            return;
+        if (hide) {
+            keyboardMode.hide();
+        } else {
+            keyboardMode.restore();
         }
-        keyboardHidden = hide;
-        int mode = hide
-                ? AccessibilityService.SHOW_MODE_HIDDEN
-                : AccessibilityService.SHOW_MODE_AUTO;
-        service.getSoftKeyboardController().setShowMode(mode);
     }
 
     private void dockIfNeeded() {
@@ -227,13 +236,21 @@ final class WifiInput {
         params.setFitInsetsTypes(0);
         params.setTitle("CrosspadPointer");
         service.getSystemService(WindowManager.class).addView(pointerView, params);
+        pointerAdded = true;
         pointerView.moveTo(pointer.xExact(), pointer.yExact());
     }
 
     private void detachPointer() {
-        if (pointerView != null && pointerView.isAttachedToWindow()) {
-            service.getSystemService(WindowManager.class).removeView(pointerView);
+        // isAttachedToWindow stays false until the first frame; a view that addView accepted
+        // must still be removed or the overlay stays on screen.
+        if (pointerView != null && pointerAdded) {
+            try {
+                service.getSystemService(WindowManager.class).removeView(pointerView);
+            } catch (RuntimeException ignored) {
+                // The window manager already dropped it.
+            }
         }
+        pointerAdded = false;
         pointerView = null;
     }
 }

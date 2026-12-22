@@ -16,6 +16,8 @@ public final class GestureQueueTest {
         cancelInTheMiddleDropsTheQueue();
         refuseResetsTheQueue();
         releaseDropsWhatHasNotStartedAndLiftsWhatIsDown();
+        stationaryStrokeKeepsTheSameEndPoint();
+        flingEndIsTheStartOfTheNextStroke();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
             System.exit(1);
@@ -165,6 +167,38 @@ public final class GestureQueueTest {
         queue.completed();
         check("nothing else starts", dispatcher.accepted.size(), 2);
         check("finger is up", queue.fingerDown() ? 1 : 0, 0);
+    }
+
+    /** A stroke that does not move ends where it started, with no extra offset. */
+    private static void stationaryStrokeKeepsTheSameEndPoint() {
+        Fake dispatcher = new Fake();
+        GestureQueue queue = new GestureQueue(dispatcher, 500);
+        queue.submit(clickAt(15, 25));
+        GestureQueue.Stroke down = dispatcher.accepted.get(0);
+        check("down from x", (long) down.fromX, 15);
+        check("down to x", (long) down.toX, 15);
+        check("down from y", (long) down.fromY, 25);
+        check("down to y", (long) down.toY, 25);
+        queue.completed();
+        GestureQueue.Stroke lift = dispatcher.accepted.get(1);
+        check("lift starts where down ended", (long) lift.fromX, (long) down.toX);
+        check("lift ends where it started", (long) lift.toX, 15);
+    }
+
+    /** The clamped fling end is the remembered point, so the next stroke starts there. */
+    private static void flingEndIsTheStartOfTheNextStroke() {
+        Fake dispatcher = new Fake();
+        GestureQueue queue = new GestureQueue(dispatcher, 500);
+        queue.submit(List.of(
+                GestureMachine.Action.at(GestureMachine.Kind.DOWN, 40, 40),
+                new GestureMachine.Action(GestureMachine.Kind.UP, 40, 40, 200f, -400f, true)));
+        queue.completed();
+        GestureQueue.Stroke lift = dispatcher.accepted.get(1);
+        check("fling x", (long) lift.toX, 50);
+        check("fling y clamped", (long) lift.toY, 20);
+        queue.completed();
+        check("remembered fling end x", (long) queue.lastX(), 50);
+        check("remembered fling end y", (long) queue.lastY(), 20);
     }
 
     private static List<GestureMachine.Action> click() {

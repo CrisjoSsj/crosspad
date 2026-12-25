@@ -189,6 +189,18 @@ impl Text {
             "Nothing was saved. Choose Pair a Mac to try again.",
         )
     }
+    pub fn not_saved_title(&self) -> &'static str {
+        self.pick(
+            "No se pudo guardar el emparejamiento",
+            "The pairing could not be saved",
+        )
+    }
+    pub fn not_saved_body(&self) -> &'static str {
+        self.pick(
+            "Windows no dejó guardar los datos de Crosspad, así que esta Mac no quedó emparejada. Revisa que haya espacio en el disco y vuelve a elegir «Emparejar una Mac».",
+            "Windows did not let Crosspad save its data, so this Mac is not paired. Check that the disk has free space, then choose Pair a Mac again.",
+        )
+    }
     pub fn stopped(&self) -> &'static str {
         self.pick(
             "Crosspad dejó de funcionar. Sal y vuelve a abrirlo.",

@@ -414,29 +414,30 @@ fn show_code() {
 }
 
 fn after_code_dialog() {
-    let Some((paired, text)) = with_app(|a| {
+    let Some((saved, t)) = with_app(|a| {
         a.code_dialog = false;
-        let paired = a
+        let saved = a
             .shared
             .lock()
-            .map(|mut s| std::mem::take(&mut s.just_paired))
-            .unwrap_or(false);
-        (
-            paired,
-            (
-                a.text.paired_title(),
-                a.text.paired_body(),
-                a.text.not_paired_title(),
-                a.text.not_paired_body(),
-            ),
-        )
+            .ok()
+            .and_then(|mut s| s.pairing_saved.take());
+        (saved, a.text.lang)
     }) else {
         return;
     };
-    if paired {
-        balloon(text.0, text.1);
-    } else {
-        balloon(text.2, text.3);
+    let t = Text { lang: t };
+    match saved {
+        Some(true) => balloon(t.paired_title(), t.paired_body()),
+        // A dialog, not a notification: Windows can silence those, and the person has to act.
+        Some(false) => {
+            ask(
+                t.not_saved_title(),
+                t.not_saved_body(),
+                &[],
+                TDCBF_CLOSE_BUTTON,
+            );
+        }
+        None => balloon(t.not_paired_title(), t.not_paired_body()),
     }
 }
 
@@ -487,7 +488,7 @@ fn start_pairing() {
     if ask(t.0, t.1, &[(BUTTON_CONTINUE, t.2)], TDCBF_CANCEL_BUTTON) != BUTTON_CONTINUE {
         return;
     }
-    let public = netcheck::any_public().unwrap_or(true);
+    let public = network_is_public();
     with_app(|a| a.public = public);
     if public {
         if ask(t.3, t.4, &[(BUTTON_SETTINGS, t.5)], TDCBF_CLOSE_BUTTON) == BUTTON_SETTINGS {
@@ -502,8 +503,13 @@ fn start_pairing() {
 
 // ---- menu ----------------------------------------------------------------------------------
 
+/// `true` when Windows cannot say, and for a test instance, which must stay on loopback.
+fn network_is_public() -> bool {
+    crate::test_port().is_some() || netcheck::any_public().unwrap_or(true)
+}
+
 fn recheck_network() {
-    let public = netcheck::any_public().unwrap_or(true);
+    let public = network_is_public();
     let paired_or_pairing = with_app(|a| {
         a.public = public;
         a.shared
@@ -759,7 +765,7 @@ pub fn run(
             log(&format!("lock notifications unavailable: {e}"));
         }
 
-        let public = netcheck::any_public().unwrap_or(true);
+        let public = network_is_public();
         let exposure = if paired.is_some() && !public {
             Exposure::Network
         } else {
@@ -770,7 +776,7 @@ pub fn run(
             exposure,
             listen_failed: false,
             code: None,
-            just_paired: false,
+            pairing_saved: None,
         }));
         let (poll, waker) = net::poll_and_waker().map_err(|e| e.to_string())?;
         let (tx, rx) = channel();

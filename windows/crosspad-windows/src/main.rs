@@ -16,12 +16,23 @@ use std::sync::Arc;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::ServerConfig;
-use windows::core::w;
+use windows::core::HSTRING;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+
+/// Debug builds only: `CROSSPAD_TEST_PORT` starts a second instance on another port, over
+/// loopback, so it can be tested beside the one the person is using. `APPDATA` gives it its own
+/// pairing.
+pub fn test_port() -> Option<u16> {
+    if cfg!(debug_assertions) {
+        std::env::var("CROSSPAD_TEST_PORT").ok()?.parse().ok()
+    } else {
+        None
+    }
+}
 
 fn tls_config(id: &store::Identity) -> Result<Arc<ServerConfig>, String> {
     // The plan chose ring. rustls marks it deprecated only because it has no post-quantum key
@@ -48,7 +59,11 @@ fn main() {
     }
     // One instance only: two would fight over the port and the cursor.
     // SAFETY: the handle is kept for the life of the process on purpose.
-    let _single = unsafe { CreateMutexW(None, false, w!("Local\\Crosspad-single-instance")) };
+    let name = match test_port() {
+        Some(port) => format!("Local\\Crosspad-test-{port}"),
+        None => "Local\\Crosspad-single-instance".into(),
+    };
+    let _single = unsafe { CreateMutexW(None, false, &HSTRING::from(name)) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return;
     }

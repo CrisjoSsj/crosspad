@@ -4,7 +4,7 @@ use crosspad_core::frame::{Edge, Frame, Hello, KeyReport, Main, Refusal};
 use crosspad_core::geometry::{Desktop, Point, Rect};
 use crosspad_core::keys::{ButtonChange, KeyChange};
 use crosspad_core::pairing::token_hash;
-use crosspad_core::pc::{Action, Choice, ConnId, Env, Input, Pc, Phase, Status};
+use crosspad_core::pc::{Action, Choice, ConnId, Env, Input, Pc, Phase, Status, MAX_CONNECTIONS};
 
 const TOKEN: [u8; 32] = [7; 32];
 const MAC: ConnId = 1;
@@ -13,6 +13,9 @@ struct FakeEnv {
     cursor: Point,
     desktop: Desktop,
     random: u8,
+    /// What `store_pairing` kept, and whether the disk refuses it.
+    stored: Option<[u8; 32]>,
+    disk_full: bool,
 }
 
 impl Env for FakeEnv {
@@ -24,6 +27,12 @@ impl Env for FakeEnv {
     }
     fn desktop(&self) -> Desktop {
         self.desktop.clone()
+    }
+    fn store_pairing(&mut self, token_hash: &[u8; 32]) -> bool {
+        if !self.disk_full {
+            self.stored = Some(*token_hash);
+        }
+        !self.disk_full
     }
 }
 
@@ -41,6 +50,8 @@ impl H {
                 cursor: Point::new(960, 540),
                 desktop: Desktop::new(vec![Rect::new(0, 0, 1920, 1080)]),
                 random: 0x33,
+                stored: None,
+                disk_full: false,
             },
             now: 1_000,
         };
@@ -1141,7 +1152,8 @@ fn pairing_end_to_end_with_the_shared_vectors() {
     assert_eq!(sent(&h.run(Input::ConfirmCode)), vec![Frame::PcPairConfirm]);
     let a = h.mac(Frame::PairToken(TOKEN));
     assert_eq!(sent(&a), vec![Frame::Paired]);
-    assert!(a.contains(&Action::StorePairing(token_hash(&TOKEN))));
+    assert_eq!(h.env.stored, Some(token_hash(&TOKEN)));
+    assert!(a.contains(&Action::PairingEnded { saved: true }));
     assert!(a.contains(&Action::HideCode));
     // The Mac authenticates with its new token, on this connection or a new one.
     let a = h.mac(Frame::Hello {
@@ -1200,10 +1212,48 @@ fn the_window_closes_after_two_minutes() {
         .contains(&Action::Close(2)));
 }
 
-fn ended_with_nothing_stored(a: &[Action]) -> bool {
-    closed(a)
-        && a.contains(&Action::HideCode)
-        && !a.iter().any(|x| matches!(x, Action::StorePairing(_)))
+fn ended_with_nothing_stored(h: &H, a: &[Action]) -> bool {
+    closed(a) && a.contains(&Action::HideCode) && h.env.stored.is_none()
+}
+
+#[test]
+fn a_pairing_that_cannot_be_saved_is_not_paired_and_says_so() {
+    let mut h = H::new(); // already paired with TOKEN
+    h.env.disk_full = true;
+    h.run(Input::OpenPairing);
+    h.run(Input::Connected(MAC));
+    h.mac(Frame::Hello {
+        version: 1,
+        mode: Hello::Pair,
+    });
+    h.mac(Frame::PairNonce([0x22; 32]));
+    h.mac(Frame::MacPairConfirm);
+    h.run(Input::ConfirmCode);
+    let a = h.mac(Frame::PairToken([9; 32]));
+    assert!(sent(&a).is_empty(), "the Mac must not hear PAIRED");
+    assert!(ended_with_nothing_stored(&h, &a));
+    assert!(a.contains(&Action::PairingEnded { saved: false }));
+    // The Mac paired before still gets in.
+    let a = h.authenticated();
+    assert!(sent(&a).contains(&Frame::Welcome {
+        version: 1,
+        available: true
+    }));
+}
+
+// ---- Connection limit ------------------------------------------------------------------------
+
+#[test]
+fn a_ninth_connection_is_refused_until_another_one_ends() {
+    let mut h = H::settled(); // the Mac's link is one of them
+    for id in 2..=MAX_CONNECTIONS as ConnId {
+        assert!(h.run(Input::Connected(id)).is_empty());
+    }
+    let ninth = MAX_CONNECTIONS as ConnId + 1;
+    assert_eq!(h.run(Input::Connected(ninth)), vec![Action::Close(ninth)]);
+    assert!(h.pc.is_settled(), "the Mac's link is untouched");
+    h.run(Input::Closed(2));
+    assert!(h.run(Input::Connected(ninth + 1)).is_empty());
 }
 
 #[test]
@@ -1214,9 +1264,8 @@ fn a_second_nonce_ends_the_attempt() {
         mode: Hello::Pair,
     });
     h.mac(Frame::PairNonce([0x22; 32]));
-    assert!(ended_with_nothing_stored(
-        &h.mac(Frame::PairNonce([0x22; 32]))
-    ));
+    let a = h.mac(Frame::PairNonce([0x22; 32]));
+    assert!(ended_with_nothing_stored(&h, &a));
     assert_eq!(h.pc.status(), Status::Waiting { paired: false });
 }
 
@@ -1229,7 +1278,8 @@ fn a_token_before_both_confirmations_ends_the_attempt() {
     });
     h.mac(Frame::PairNonce([0x22; 32]));
     h.mac(Frame::MacPairConfirm);
-    assert!(ended_with_nothing_stored(&h.mac(Frame::PairToken(TOKEN))));
+    let a = h.mac(Frame::PairToken(TOKEN));
+    assert!(ended_with_nothing_stored(&h, &a));
 }
 
 #[test]
@@ -1240,7 +1290,8 @@ fn cancelling_ends_the_attempt() {
         mode: Hello::Pair,
     });
     h.mac(Frame::PairNonce([0x22; 32]));
-    assert!(ended_with_nothing_stored(&h.run(Input::CancelPairing)));
+    let a = h.run(Input::CancelPairing);
+    assert!(ended_with_nothing_stored(&h, &a));
 }
 
 #[test]
@@ -1264,7 +1315,8 @@ fn sixty_seconds_without_the_macs_answer_end_the_attempt() {
         mode: Hello::Pair,
     });
     assert!(!closed(&h.after(59_999)));
-    assert!(ended_with_nothing_stored(&h.after(1)));
+    let a = h.after(1);
+    assert!(ended_with_nothing_stored(&h, &a));
 }
 
 #[test]
@@ -1279,7 +1331,8 @@ fn the_whole_attempt_has_two_minutes() {
     h.after(50_000);
     h.mac(Frame::MacPairConfirm);
     assert!(!closed(&h.after(19_999)));
-    assert!(ended_with_nothing_stored(&h.after(1)));
+    let a = h.after(1);
+    assert!(ended_with_nothing_stored(&h, &a));
 }
 
 #[test]

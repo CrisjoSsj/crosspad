@@ -44,8 +44,8 @@ pub struct Shared {
     pub exposure: Exposure,
     pub listen_failed: bool,
     pub code: Option<String>,
-    /// Set when a pairing completed, cleared by the UI after telling the person.
-    pub just_paired: bool,
+    /// How the last confirmed pairing ended, taken by the UI to tell the person.
+    pub pairing_saved: Option<bool>,
 }
 
 struct SysEnv {
@@ -66,6 +66,18 @@ impl Env for SysEnv {
     }
     fn desktop(&self) -> Desktop {
         inject::desktop()
+    }
+    fn store_pairing(&mut self, token_hash: &[u8; 32]) -> bool {
+        match store::save_pairing(token_hash) {
+            Ok(()) => {
+                log("paired with a Mac");
+                true
+            }
+            Err(e) => {
+                log(&format!("saving the pairing failed: {e}"));
+                false
+            }
+        }
     }
 }
 
@@ -230,14 +242,15 @@ impl Net {
         self.discovery = None;
         let mut failed = false;
         if self.listening {
+            let port = crate::test_port().unwrap_or(PORT);
             let addrs: [SocketAddr; 2] = match self.exposure {
                 Exposure::Loopback => [
-                    (Ipv4Addr::LOCALHOST, PORT).into(),
-                    (Ipv6Addr::LOCALHOST, PORT).into(),
+                    (Ipv4Addr::LOCALHOST, port).into(),
+                    (Ipv6Addr::LOCALHOST, port).into(),
                 ],
                 Exposure::Network => [
-                    (Ipv4Addr::UNSPECIFIED, PORT).into(),
-                    (Ipv6Addr::UNSPECIFIED, PORT).into(),
+                    (Ipv4Addr::UNSPECIFIED, port).into(),
+                    (Ipv6Addr::UNSPECIFIED, port).into(),
                 ],
             };
             for addr in addrs {
@@ -481,11 +494,9 @@ impl Net {
                     }
                     self.ui.post(WM_HIDECODE);
                 }
-                Action::StorePairing(hash) => {
-                    store::save_pairing(&hash);
-                    log("paired with a Mac");
+                Action::PairingEnded { saved } => {
                     if let Ok(mut s) = self.shared.lock() {
-                        s.just_paired = true;
+                        s.pairing_saved = Some(saved);
                     }
                 }
                 Action::StoreMain(c) => store::save_main(c),

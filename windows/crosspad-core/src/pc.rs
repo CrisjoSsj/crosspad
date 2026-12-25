@@ -29,6 +29,8 @@ pub const PAIR_ANSWER_LIMIT: Millis = 60_000;
 pub const PAIR_ATTEMPT_LIMIT: Millis = 120_000;
 pub const LONG_PUSH_MIN: i64 = 4_000;
 pub const LONG_PUSH_MARGIN: i64 = 1_000;
+/// The Mac needs one or two; the limit keeps anybody on the network from filling the app.
+pub const MAX_CONNECTIONS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Choice {
@@ -57,6 +59,8 @@ pub trait Env {
     fn random32(&mut self) -> Bytes32;
     fn cursor(&self) -> Point;
     fn desktop(&self) -> Desktop;
+    /// Keeps the paired Mac's token hash; false when it could not be written.
+    fn store_pairing(&mut self, token_hash: &Bytes32) -> bool;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,7 +115,10 @@ pub enum Action {
     },
     ShowCode(String),
     HideCode,
-    StorePairing(Bytes32),
+    /// Both sides confirmed the code. Not `saved`: the disk refused it and nothing changed.
+    PairingEnded {
+        saved: bool,
+    },
     StoreMain(Choice),
     /// Low-level hooks on or off. On only while the PC is the main one.
     Capture(bool),
@@ -369,7 +376,8 @@ impl Pc {
                 }
             }
             Input::Connected(id) => {
-                if self.on {
+                let open = self.conns.len() + usize::from(self.link.is_some());
+                if self.on && open < MAX_CONNECTIONS {
                     self.conns.insert(
                         id,
                         Conn::AwaitHello {
@@ -614,7 +622,7 @@ impl Pc {
         match self.conns.get(&id) {
             None | Some(Conn::Rejected { .. }) => {}
             Some(Conn::AwaitHello { .. }) => self.hello(id, f, now, env),
-            Some(Conn::Pairing(_)) => self.pairing_frame(id, f, now),
+            Some(Conn::Pairing(_)) => self.pairing_frame(id, f, now, env),
         }
     }
 
@@ -695,7 +703,7 @@ impl Pc {
         });
     }
 
-    fn pairing_frame(&mut self, id: ConnId, f: Frame, now: Millis) {
+    fn pairing_frame(&mut self, id: ConnId, f: Frame, now: Millis, env: &mut impl Env) {
         let Some(Conn::Pairing(a)) = self.conns.get_mut(&id) else {
             return;
         };
@@ -730,8 +738,14 @@ impl Pc {
             }
             (PairStep::Token, Frame::PairToken(token)) => {
                 let hash = pairing::token_hash(&token);
+                let saved = env.store_pairing(&hash);
+                self.out.push(Action::PairingEnded { saved });
+                if !saved {
+                    // Without PAIRED the Mac keeps nothing either, so both sides agree.
+                    self.end_attempt(id);
+                    return;
+                }
                 self.paired = Some(hash);
-                self.out.push(Action::StorePairing(hash));
                 self.out.push(Action::Send(id, Frame::Paired));
                 self.out.push(Action::HideCode);
                 self.code = None;

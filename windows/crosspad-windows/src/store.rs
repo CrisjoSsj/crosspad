@@ -98,15 +98,10 @@ pub fn load_pairing() -> Option<Bytes32> {
     dpapi::unprotect(&sealed).ok()?.try_into().ok()
 }
 
-pub fn save_pairing(hash: &Bytes32) {
-    match dpapi::protect(hash) {
-        Ok(sealed) => {
-            if let Err(e) = write(PAIRING, &sealed) {
-                log(&format!("saving the pairing failed: {e}"));
-            }
-        }
-        Err(e) => log(&format!("sealing the pairing failed: {e}")),
-    }
+/// The earlier pairing stays in place unless the new one was written whole.
+pub fn save_pairing(hash: &Bytes32) -> Result<(), String> {
+    let sealed = dpapi::protect(hash).map_err(|e| format!("DPAPI: {e}"))?;
+    write(PAIRING, &sealed).map_err(|e| e.to_string())
 }
 
 /// "change main", for example "3 mac". Anything unreadable starts again at change 0, the Mac.

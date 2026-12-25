@@ -53,7 +53,7 @@ If the tablet is already in accessory mode but the helper does not answer (its a
 
 ### Crosspad's own Wi-Fi link (no developer options)
 
-The helper listens on TCP port 47812, on the address of the tablet's Wi-Fi network only, while its accessibility service runs. It announces `_crosspad-tablet._tcp` with the generic name `Crosspad` and no TXT data. The Mac tries the last address that worked first, with about 1.5 s to become trusted, then up to four announced helpers, and gives the whole search about 8 s. Switching the link off cancels that search, including a handshake still in progress. Android gives an app no virtual mouse without adb, so the helper draws the pointer in an accessibility overlay and turns what it receives into gestures, global actions and text.
+The helper listens on TCP port 47812, on the tablet's addresses in its Wi-Fi network only, while its accessibility service runs: the IPv4 one and the link-local IPv6 one, because some routers lose the broadcasts that IPv4 needs to find a device and only IPv6 gets through. It announces `_crosspad-tablet._tcp` with the generic name `Crosspad` and no TXT data. The Mac tries the last address that worked first, with about 1.5 s to become trusted, then up to four announced helpers, and gives the whole search about 8 s. Switching the link off cancels that search, including a handshake still in progress. Android gives an app no virtual mouse without adb, so the helper draws the pointer in an accessibility overlay and turns what it receives into gestures, global actions and text. While a Mac is linked it holds a low latency Wi-Fi lock, because power saving otherwise delays packets by up to half a second.
 
 **Channel.** TLS 1.3. The tablet presents a self-signed P-256 certificate kept in the Android Keystore; the Mac does not ask the system to trust it, and reads its SHA-256 fingerprint (of the DER bytes) for the proofs below. Then, before anything else:
 
@@ -106,7 +106,7 @@ adb lets the tablet check the Mac, but not the other way round, and anybody on t
 
 ## Staying alive on the tablet
 
-While switched on, the helper runs as a foreground service (`KeepAliveService`); switched off, it removes its strips and accepts no input. HyperOS "clean all" kills foreground services too, and then marks the accessibility service as crashed. Only apps locked in recents are spared. If `WRITE_SECURE_SETTINGS` was granted over adb, the helper restores its own accessibility service after a kill, and uses the permission for nothing else; without it, the person turns it on again.
+While switched on, the helper runs as a foreground service (`KeepAliveService`); switched off, it removes its strips and accepts no input. HyperOS "clean all" kills foreground services too, and then marks the accessibility service as crashed. Only apps locked in recents are spared. If `WRITE_SECURE_SETTINGS` was granted over adb, the helper restores its own accessibility service after a crash or a kill, whichever component wakes the process (`CrosspadApp`): it takes itself out of the enabled list and adds itself back half a second later, because Android ignores the change when both writes arrive together. It uses the permission for nothing else; without it, the person turns it on again.
 
 ## Control Center switch
 

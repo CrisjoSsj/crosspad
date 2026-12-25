@@ -36,6 +36,8 @@ public struct PCLinkCallbacks: Sendable {
     public var onPermissionNeeded: @Sendable () -> Void
     /// Which computer is the main one, when it is read from the store and each time it changes.
     public var onMain: @Sendable (PCComputer) -> Void
+    /// Whether the connected PC types characters sent as text.
+    public var onTypesText: @Sendable (Bool) -> Void
 
     public init(
         onState: @escaping @Sendable (PCLinkState) -> Void = { _ in },
@@ -44,7 +46,8 @@ public struct PCLinkCallbacks: Sendable {
         onError: @escaping @Sendable (String) -> Void = { _ in },
         onFound: @escaping @Sendable ([PCFound]) -> Void = { _ in },
         onPermissionNeeded: @escaping @Sendable () -> Void = {},
-        onMain: @escaping @Sendable (PCComputer) -> Void = { _ in }
+        onMain: @escaping @Sendable (PCComputer) -> Void = { _ in },
+        onTypesText: @escaping @Sendable (Bool) -> Void = { _ in }
     ) {
         self.onState = onState
         self.onCode = onCode
@@ -53,6 +56,7 @@ public struct PCLinkCallbacks: Sendable {
         self.onFound = onFound
         self.onPermissionNeeded = onPermissionNeeded
         self.onMain = onMain
+        self.onTypesText = onTypesText
     }
 }
 
@@ -524,6 +528,7 @@ public final class PCLink: @unchecked Sendable {
                 retryWork?.cancel()
                 stuckProblem = nil
                 lastReportedError = nil
+                callbacks.onTypesText(driver?.typesText ?? false)
                 setState(.connected)
                 updateBrowsing()
             case .error(let problem):

@@ -48,7 +48,7 @@ public enum PCPermission {
 
     private static func isMacToPC(_ message: PCMessage) -> Bool {
         switch message {
-        case .hello, .pairNonce, .pairConfirmFromMac, .pairToken, .ping, .goodbyeFromMac, .placement:
+        case .hello, .pairNonce, .pairConfirmFromMac, .pairToken, .ping, .goodbyeFromMac, .placement, .text:
             true
         default:
             false

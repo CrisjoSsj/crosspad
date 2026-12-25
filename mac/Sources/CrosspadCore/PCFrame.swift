@@ -29,7 +29,7 @@ public enum PCMainRefuseReason: UInt8, Equatable, Sendable {
     case olderChange = 3
 }
 
-/// Every version-1 message on the Mac–PC link, in both directions.
+/// Every message on the Mac–PC link, in both directions.
 public enum PCMessage: Equatable, Sendable {
     case hello(version: UInt16, mode: PCHelloMode)
     case pairNonce([UInt8])
@@ -51,6 +51,8 @@ public enum PCMessage: Equatable, Sendable {
     case buttons(UInt8)
     case scroll(vertical: Int16, horizontal: Int16)
     case keys([UInt8])
+    /// Mac to PC only, for a PC that answered WELCOME with version 2.
+    case text(String)
     case entered(width: UInt16)
     case returned(height: UInt16)
     case availability(UInt8)
@@ -93,6 +95,7 @@ public enum PCFrame {
         case .buttons: 0x13
         case .scroll: 0x14
         case .keys: 0x15
+        case .text: 0x16
         case .entered: 0x81
         case .returned: 0x82
         case .availability: 0x83
@@ -149,6 +152,8 @@ public enum PCFrame {
             return bytes
         case .keys(let report):
             return report
+        case .text(let text):
+            return Array(text.utf8)
         case .returned(let height):
             var bytes: [UInt8] = []
             appendUInt16(height, to: &bytes)

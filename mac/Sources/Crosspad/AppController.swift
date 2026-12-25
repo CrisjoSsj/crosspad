@@ -142,6 +142,7 @@ final class AppController: InputTapDelegate, SharedDeviceHost {
         // Input mode belongs to whoever has the cursor, read now rather than when the device connected.
         tap.typesText = device.typesText
         tap.typesEveryCharacter = device.typesEveryCharacter
+        tap.keepsPlainKeys = device.keepsPlainKeys
         tap.usesTouchpadScroll = device.usesTouchpadScroll
         cursor.capture()
         tap.forwarding = true

@@ -38,7 +38,7 @@ public enum PCSessionInput: Equatable, Sendable {
     case desktopLocked(Bool)
     case emergencyRelease
     case pointerMoved(dx: Int, buttonHeld: Bool)
-    /// MOVE, BUTTONS, SCROLL or KEYS from the Mac, sent only while the cursor is on the PC.
+    /// MOVE, BUTTONS, SCROLL, KEYS or TEXT from the Mac, sent only while the cursor is on the PC.
     case macInput(PCMessage)
     /// Mac cursor is at the edge facing the PC and a move pushed further out.
     case macCursorPushedOut(height: UInt16, buttonHeld: Bool)

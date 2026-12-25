@@ -112,7 +112,8 @@ final class PCController {
                 onError: { [self] text in onMain { $0.pairing.noteFailed(text) } },
                 onFound: { [self] found in onMain { $0.pairing.noteFound(found) } },
                 onPermissionNeeded: { [self] in onMain { $0.askPermission() } },
-                onMain: { [self] computer in onMain { $0.mainChanged(computer) } })
+                onMain: { [self] computer in onMain { $0.mainChanged(computer) } },
+                onTypesText: { [self] typesText in onMain { $0.device.noteTypesText(typesText) } })
         }
 
         private func onMain(_ body: @escaping @MainActor @Sendable (PCController) -> Void) {

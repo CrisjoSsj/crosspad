@@ -48,6 +48,8 @@ final class InputTap {
     var typesText = true
     /// True on the helper Wi-Fi link: ¡ and ¿ go as text. scrcpy still types those two as Spanish keys.
     var typesEveryCharacter = false
+    /// True for the PC: letters, digits and space go as keys, so they can be held.
+    var keepsPlainKeys = false
     /// True when the connection has a virtual touchpad: trackpad scrolling then goes there.
     var usesTouchpadScroll = false
 
@@ -179,13 +181,15 @@ final class InputTap {
         if typesText, TypedKey.typesText(with: modifiers),
            let output = translator.translate(keyCode: UInt16(truncatingIfNeeded: event.keyCode), flags: event.flags) {
             switch TypedKey.classify(output: output.text, deadKeyPending: output.deadKeyPending) {
-            case let .text(text):
+            case let .text(text) where !staysAsKey(text, event: event, modifiers: modifiers):
                 textKeys.insert(event.keyCode)
                 type(text, modifiers: modifiers)
                 return
             case .deadKey:
                 textKeys.insert(event.keyCode)
                 return
+            case .text:
+                break
             case .notText:
                 translator.reset()
             }
@@ -195,6 +199,11 @@ final class InputTap {
         // Android repeats a held HID key by itself, so macOS auto-repeat is not forwarded.
         guard !event.isAutorepeat, let usage = usage(of: event) else { return }
         delegate?.tapForwardKeyPress(usage, modifiers: modifiers)
+    }
+
+    private func staysAsKey(_ text: String, event: TapEvent, modifiers: MacModifiers) -> Bool {
+        guard keepsPlainKeys, let usage = usage(of: event) else { return false }
+        return PCText.goesAsKey(text, usage: usage, modifiers: modifiers)
     }
 
     private func keyUp(_ event: TapEvent) {

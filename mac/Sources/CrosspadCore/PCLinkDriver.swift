@@ -37,6 +37,8 @@ public struct PCLinkDriver: Sendable {
     public private(set) var fingerprint: [UInt8] = []
     public private(set) var isSettled = false
     public private(set) var isClosed = false
+    /// The PC types characters sent as text. An earlier app only understands keys.
+    public private(set) var typesText = false
 
     public var session: PCSession
     public var main: PCMainControl
@@ -203,10 +205,11 @@ public struct PCLinkDriver: Sendable {
     }
 
     private mutating func handleHandshake(_ message: PCMessage, now: TimeInterval) -> [Output] {
-        guard case .welcome(let version, let availability) = message, version == 1 else {
+        guard case .welcome(let version, let availability) = message, (1...2).contains(version) else {
             return end(with: .unexpectedMessage)
         }
         welcomed = true
+        typesText = version >= 2
         var outputs: [Output] = [.connected]
         outputs += applySession(session.handle(.linksUp, now: now))
         outputs += applySession(session.handle(.availability(availability), now: now))

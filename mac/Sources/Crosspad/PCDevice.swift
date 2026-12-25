@@ -9,8 +9,10 @@ final class PCDevice: SharedDevice {
     private static let drawnSize = CGSize(width: 1440, height: 900)
 
     let id = MacCrossing.pcID
-    /// Windows applies its own keyboard layout, so keys go as keys and never as text.
-    let typesText = false
+    /// Windows reads keys with its own layout, so symbols go as text when the laptop can type them.
+    private(set) var typesText = false
+    let typesEveryCharacter = true
+    let keepsPlainKeys = true
     let usesTouchpadScroll = false
 
     private let link: PCLink
@@ -133,6 +135,10 @@ final class PCDevice: SharedDevice {
         host?.deviceDidChange(self)
     }
 
+    func noteTypesText(_ typesText: Bool) {
+        self.typesText = typesText
+    }
+
     func noteMain(_ computer: PCComputer) {
         guard main != computer else { return }
         main = computer
@@ -191,6 +197,12 @@ final class PCDevice: SharedDevice {
 
     func receiveKeyboard(_ report: [UInt8]) {
         link.handle(.macInput(.keys(report)))
+    }
+
+    func receiveText(_ text: String) {
+        for chunk in PCText.chunks(text) {
+            link.handle(.macInput(.text(chunk)))
+        }
     }
 
     func pressKey(_ usage: UInt8, modifiers: MacModifiers) -> [[UInt8]] {

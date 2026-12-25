@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crosspad_core::frame::{encode, Decoder};
+use crosspad_core::frame::{encode, Decoder, Edge, Main};
 use crosspad_core::geometry::{Desktop, Point};
 use crosspad_core::pc::{Action, ConnId, Env, Input, KeyRepeat, Pc, Status};
 use mio::net::{TcpListener, TcpStream};
@@ -18,6 +18,7 @@ use ring::rand::SecureRandom;
 use rustls::{ServerConfig, ServerConnection};
 
 use crate::discovery::{Discovery, PORT};
+use crate::hooks::HookThread;
 use crate::inject::{self, Injector};
 use crate::store::{self, log};
 use crate::ui::{UiPost, WM_HIDECODE, WM_NETDIED, WM_SHOWCODE, WM_STATUS};
@@ -54,6 +55,13 @@ pub enum Command {
 pub struct Shared {
     pub status: Status,
     pub paired: bool,
+    /// The main computer chosen, also while no Mac is connected.
+    pub main: Main,
+    /// The edge of this PC to push against to reach the Mac.
+    pub toward: Option<Edge>,
+    pub mac_accepts: bool,
+    /// Windows refused the hooks, so this PC cannot be the main one.
+    pub hooks_failed: bool,
     pub exposure: Exposure,
     pub listen_failed: bool,
     pub code: Option<String>,
@@ -115,6 +123,12 @@ pub struct Net {
     conns: HashMap<ConnId, Conn>,
     next: usize,
     inject: Injector,
+    waker: Arc<Waker>,
+    /// Exists only while this PC is the main one.
+    hooks: Option<HookThread>,
+    hooks_failed: bool,
+    /// Motion on its way to the Mac, added up while the network is slower than the mouse.
+    motion: (i32, i32),
     exposure: Exposure,
     listening: bool,
     discovery: Option<Discovery>,
@@ -148,6 +162,7 @@ impl Net {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         poll: Poll,
+        waker: Arc<Waker>,
         rx: Receiver<Command>,
         pc: Pc,
         tls: Arc<ServerConfig>,
@@ -169,6 +184,10 @@ impl Net {
             conns: HashMap::new(),
             next: FIRST_CONN,
             inject: Injector::default(),
+            waker,
+            hooks: None,
+            hooks_failed: false,
+            motion: (0, 0),
             exposure,
             listening: false,
             discovery: None,
@@ -201,7 +220,10 @@ impl Net {
             }
             for ev in events.iter() {
                 match ev.token() {
-                    WAKER => self.commands(),
+                    WAKER => {
+                        self.commands();
+                        self.hook_events();
+                    }
                     t if LISTENERS.contains(&t) => self.accept(t),
                     t => self.conn_event(t.0 as ConnId, ev.is_readable(), ev.is_writable()),
                 }
@@ -210,6 +232,7 @@ impl Net {
             let actions = self.pc.tick(now, &mut self.env);
             self.apply(actions);
         }
+        self.hooks = None;
         self.inject.release_all();
         self.listeners.clear();
         self.discovery = None;
@@ -253,6 +276,29 @@ impl Net {
                     break;
                 }
             }
+        }
+    }
+
+    /// The person's own input, from the hooks. Motion is added up so that a slow network makes the
+    /// cursor jump instead of lag; everything else keeps its place in the order.
+    fn hook_events(&mut self) {
+        while let Some(input) = self.hooks.as_ref().and_then(HookThread::next) {
+            if let Input::LocalMove { dx, dy } = input {
+                self.motion.0 = self.motion.0.saturating_add(dx.into());
+                self.motion.1 = self.motion.1.saturating_add(dy.into());
+            } else {
+                self.send_motion();
+                self.handle(input);
+            }
+        }
+        if !self.conns.values().any(|c| c.tls.wants_write()) {
+            self.send_motion();
+        }
+    }
+
+    fn send_motion(&mut self) {
+        while let Some((dx, dy)) = next_step(&mut self.motion) {
+            self.handle(Input::LocalMove { dx, dy });
         }
     }
 
@@ -363,6 +409,7 @@ impl Net {
     fn conn_event(&mut self, id: ConnId, readable: bool, writable: bool) {
         if writable {
             self.flush(id);
+            self.hook_events();
         }
         if !readable {
             return;
@@ -476,6 +523,10 @@ impl Net {
                     if let Some(c) = self.conns.get_mut(&id) {
                         if c.tls.writer().write_all(&encode(&f)).is_ok() {
                             self.flush(id);
+                        } else if self.drop_conn(id, false) {
+                            // Part of the frame may be in the buffer: the stream is useless.
+                            log("the connection is too slow; closed");
+                            self.handle(Input::Broken(id));
                         }
                     }
                 }
@@ -521,8 +572,32 @@ impl Net {
                     }
                 }
                 Action::StoreMain(c) => store::save_main(c),
-                // The PC as the main one comes in slice 6: no hooks yet.
-                Action::Capture(_) | Action::LeaveScreen | Action::BackHome { .. } => {}
+                Action::Capture(on) => {
+                    self.hooks = None;
+                    self.hooks_failed = false;
+                    if on {
+                        match HookThread::start(self.waker.clone()) {
+                            Ok(h) => self.hooks = Some(h),
+                            Err(e) => {
+                                log(&format!("the mouse and keyboard hooks failed: {e}"));
+                                self.hooks_failed = true;
+                            }
+                        }
+                    }
+                }
+                Action::LeaveScreen => {
+                    self.motion = (0, 0);
+                    if let Some(h) = &self.hooks {
+                        h.leave();
+                    }
+                }
+                Action::BackHome { edge, height } => {
+                    self.motion = (0, 0);
+                    if let Some(h) = &self.hooks {
+                        h.come_back();
+                    }
+                    self.inject.move_to(inject::desktop().entry(edge, height));
+                }
             }
         }
         self.publish();
@@ -530,10 +605,22 @@ impl Net {
 
     fn publish(&mut self) {
         let status = self.pc.status();
+        let toward = self.pc.placement();
+        if let Some(h) = &self.hooks {
+            h.set_edge(toward);
+        }
+        let extra = (
+            self.pc.choice().main,
+            toward,
+            self.pc.mac_accepts(),
+            self.hooks_failed,
+        );
         let changed = match self.shared.lock() {
             Ok(mut s) => {
-                let changed = s.status != status || s.exposure != self.exposure;
-                if changed {
+                let logged = s.status != status || s.exposure != self.exposure;
+                let changed = logged || extra != (s.main, s.toward, s.mac_accepts, s.hooks_failed);
+                (s.main, s.toward, s.mac_accepts, s.hooks_failed) = extra;
+                if logged {
                     log(&format!("status {}", describe(&status)));
                 }
                 s.status = status;
@@ -549,6 +636,18 @@ impl Net {
     }
 }
 
+/// The next MOVE of `motion`, which can be longer than one frame carries.
+fn next_step(motion: &mut (i32, i32)) -> Option<(i16, i16)> {
+    if *motion == (0, 0) {
+        return None;
+    }
+    let part = |v: i32| v.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+    let step = (part(motion.0), part(motion.1));
+    motion.0 -= i32::from(step.0);
+    motion.1 -= i32::from(step.1);
+    Some(step)
+}
+
 /// Builds the poll and the waker the tray uses to hand over commands.
 pub fn poll_and_waker() -> std::io::Result<(Poll, Arc<Waker>)> {
     let poll = Poll::new()?;
@@ -559,6 +658,14 @@ pub fn poll_and_waker() -> std::io::Result<(Poll, Arc<Waker>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_motion_is_split_without_losing_any() {
+        let mut m = (40_000, -3);
+        assert_eq!(next_step(&mut m), Some((i16::MAX, -3)));
+        assert_eq!(next_step(&mut m), Some((7_233, 0)));
+        assert_eq!(next_step(&mut m), None);
+    }
 
     #[test]
     fn the_network_is_used_only_when_private_and_needed() {

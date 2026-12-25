@@ -6,6 +6,7 @@
 mod desktop;
 mod discovery;
 mod dpapi;
+mod hooks;
 mod inject;
 mod net;
 mod netcheck;

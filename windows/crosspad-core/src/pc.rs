@@ -318,6 +318,16 @@ impl Pc {
         self.paired.is_some()
     }
 
+    /// The PC edge that faces the Mac, once the Mac said it.
+    pub fn placement(&self) -> Option<Edge> {
+        self.placement
+    }
+
+    /// False while the connected Mac is locked or switched off.
+    pub fn mac_accepts(&self) -> bool {
+        self.link.as_ref().is_none_or(|l| l.mac_available)
+    }
+
     pub fn is_settled(&self) -> bool {
         self.link.as_ref().is_some_and(|l| l.settle.is_none())
     }
@@ -1214,7 +1224,7 @@ impl Pc {
     fn local_buttons(&mut self, b: u8) {
         let Some(l) = &mut self.link else { return };
         let Away::Remote {
-            entered: true,
+            entered,
             buttons,
             push,
             ..
@@ -1228,24 +1238,24 @@ impl Pc {
         }
         if b != *buttons {
             *buttons = b;
-            self.send(Frame::Buttons(b));
+            // Before ENTERED it waits: the state then goes out whole.
+            if *entered {
+                self.send(Frame::Buttons(b));
+            }
         }
     }
 
     fn local_keys(&mut self, r: KeyReport) {
         let Some(l) = &mut self.link else { return };
-        let Away::Remote {
-            entered: true,
-            keys,
-            ..
-        } = &mut l.away
-        else {
+        let Away::Remote { entered, keys, .. } = &mut l.away else {
             return;
         };
         let r = mac_shortcuts(r);
         if r != *keys {
             *keys = r;
-            self.send(Frame::Keys(r));
+            if *entered {
+                self.send(Frame::Keys(r));
+            }
         }
     }
 
@@ -1262,11 +1272,20 @@ impl Pc {
                 if let Away::Remote {
                     entered: entered @ false,
                     width,
+                    buttons,
+                    keys,
                     ..
                 } = &mut l.away
                 {
                     *entered = true;
                     *width = w;
+                    let (buttons, keys) = (*buttons, *keys);
+                    if keys != KeyReport::default() {
+                        self.send(Frame::Keys(keys));
+                    }
+                    if buttons != 0 {
+                        self.send(Frame::Buttons(buttons));
+                    }
                 }
             }
             Frame::Return { height } => {

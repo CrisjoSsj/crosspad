@@ -961,6 +961,37 @@ fn input_waits_for_entered_and_keys_become_mac_shortcuts() {
 }
 
 #[test]
+fn what_is_held_before_entered_is_sent_when_the_mac_is_ready() {
+    let mut h = H::pc_main();
+    h.run(Input::PushedOut { height: 100 });
+    let shift = KeyReport {
+        modifiers: 0b10,
+        keys: [0; 6],
+    };
+    assert!(sent(&h.run(Input::LocalKeys(shift))).is_empty());
+    assert!(sent(&h.run(Input::LocalButtons(1))).is_empty());
+    assert_eq!(
+        sent(&h.mac(Frame::Entered { width: 1440 })),
+        vec![Frame::Keys(shift), Frame::Buttons(1)]
+    );
+    // Pressed and released before ENTERED: nothing to say.
+    let mut h = H::pc_main();
+    h.run(Input::PushedOut { height: 100 });
+    h.run(Input::LocalButtons(1));
+    h.run(Input::LocalButtons(0));
+    assert!(sent(&h.mac(Frame::Entered { width: 1440 })).is_empty());
+}
+
+#[test]
+fn the_app_can_say_where_to_push_and_whether_the_mac_accepts() {
+    let mut h = H::pc_main();
+    assert_eq!(h.pc.placement(), Some(Edge::Left));
+    assert!(h.pc.mac_accepts());
+    h.mac(Frame::Availability(false));
+    assert!(!h.pc.mac_accepts());
+}
+
+#[test]
 fn no_entered_within_one_and_a_half_seconds_brings_the_cursor_home() {
     let mut h = H::pc_main();
     h.run(Input::PushedOut { height: 100 });

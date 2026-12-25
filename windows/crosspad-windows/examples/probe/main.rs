@@ -6,11 +6,14 @@
 //! crosspad-probe input  [host:port]           click, drag, scroll and type into its own window
 //! crosspad-probe hold [--freeze] [host:port]  hold a button and a key until the link ends;
 //!                                            --freeze stops answering, like a hung Mac
+//! crosspad-probe away [--freeze] [host:port]  the laptop is the main one; the probe is the Mac
+//!                                            and the person who moves the laptop's mouse
 //! ```
 //!
 //! The default address is 127.0.0.1:47811. The probe's token and the PC's certificate
 //! fingerprint are sealed with DPAPI under `%LOCALAPPDATA%\Crosspad\probe-mac.bin`.
 
+mod away;
 #[path = "../../src/dpapi.rs"]
 mod dpapi;
 mod input;
@@ -108,6 +111,8 @@ struct Link {
     /// PING starts after WELCOME: before it, only handshake frames are allowed.
     welcomed: bool,
     last_ping: Instant,
+    /// The change number both sides settled on.
+    change: u32,
 }
 
 impl Link {
@@ -137,6 +142,7 @@ impl Link {
             decoder: Decoder::default(),
             verifier,
             welcomed: false,
+            change: 0,
             last_ping: Instant::now(),
         })
     }
@@ -284,8 +290,9 @@ fn cursor() -> (i32, i32) {
     (p.x, p.y)
 }
 
-/// Connects with the stored token and settles with the Mac as the main one, on the PC's left.
-fn connect_as_main_mac(addr: &str) -> Result<Link> {
+/// Connects with the stored token and settles on `main`, as the Mac would after the person
+/// chose it there.
+fn authenticate(addr: &str, main: Main) -> Result<Link> {
     let sealed =
         std::fs::read(state_path()).map_err(|_| "not paired yet: run `pair` first".to_string())?;
     let plain = dpapi::unprotect(&sealed).map_err(|e| e.to_string())?;
@@ -312,10 +319,10 @@ fn connect_as_main_mac(addr: &str) -> Result<Link> {
         }),
         _ => None,
     })?;
-    // The probe keeps the PC's number and asks for the Mac: equal numbers settle on the Mac.
+    // One more than the PC's number, unless it already says the same.
     let ours = Choice {
-        change: theirs.change,
-        main: Main::Mac,
+        change: theirs.change + u32::from(theirs.main != main),
+        main,
     };
     let winner = Choice::winner(theirs, ours);
     link.send(Frame::Main {
@@ -328,9 +335,13 @@ fn connect_as_main_mac(addr: &str) -> Result<Link> {
     link.expect("the PC's MAIN_OK", Duration::from_secs(3), |f| {
         matches!(f, Frame::MainOk { .. }).then_some(())
     })?;
-    if winner.main != Main::Mac {
-        return Err("the PC is the main one; the probe only plays the main Mac".into());
-    }
+    link.change = winner.change;
+    Ok(link)
+}
+
+/// The Mac is the main one, on the PC's left.
+fn connect_as_main_mac(addr: &str) -> Result<Link> {
+    let mut link = authenticate(addr, Main::Mac)?;
     link.send(Frame::Placement(Edge::Left))?;
     Ok(link)
 }
@@ -391,14 +402,16 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let auto = args.iter().any(|a| a == "--yes");
+    let freeze = args.iter().any(|a| a == "--freeze");
     let rest: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
     let addr = rest.get(1).map(|s| s.as_str()).unwrap_or("127.0.0.1:47811");
     let result = match rest.first().map(|s| s.as_str()) {
         Some("pair") => pair(addr, auto),
         Some("square") => square(addr),
         Some("input") => input::run(addr),
-        Some("hold") => input::hold(addr, args.iter().any(|a| a == "--freeze")),
-        _ => Err("usage: crosspad-probe pair [--yes] | square | input | hold [--freeze], then [host:port]".into()),
+        Some("away") => away::run(addr, freeze),
+        Some("hold") => input::hold(addr, freeze),
+        _ => Err("usage: crosspad-probe pair [--yes] | square | input | hold [--freeze] | away [--freeze], then [host:port]".into()),
     };
     if let Err(e) = result {
         eprintln!("crosspad-probe: {e}");

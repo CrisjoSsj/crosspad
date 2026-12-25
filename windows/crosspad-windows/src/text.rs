@@ -1,7 +1,9 @@
 //! What the person reads, in Spanish or English by the Windows display language.
 
-use crosspad_core::frame::{Main, Refusal};
+use crosspad_core::frame::{Edge, Main, Refusal};
 use crosspad_core::pc::{Phase, Status};
+
+use crate::net::Shared;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,7 +40,7 @@ impl Text {
         self.pick("Equipo principal", "Main computer")
     }
     pub fn this_laptop(&self) -> &'static str {
-        self.pick("Esta laptop (próximamente)", "This laptop (coming soon)")
+        self.pick("Esta laptop", "This laptop")
     }
     pub fn the_mac(&self) -> &'static str {
         self.pick("La Mac", "The Mac")
@@ -56,8 +58,8 @@ impl Text {
         self.pick("Salir", "Quit")
     }
 
-    pub fn status(&self, s: &Status, admin: bool, public: bool, listen_failed: bool) -> String {
-        if listen_failed {
+    pub fn status(&self, s: &Shared, admin: bool, public: bool) -> String {
+        if s.listen_failed {
             return self
                 .pick(
                     "No se pudo abrir la conexión: otro programa usa el puerto 47811",
@@ -65,7 +67,7 @@ impl Text {
                 )
                 .into();
         }
-        let base: &str = match s {
+        let base: &str = match &s.status {
             Status::Off => self.pick("Crosspad está apagado", "Crosspad is off"),
             Status::Waiting { paired: false } => {
                 self.pick("Ninguna Mac emparejada", "No Mac paired yet")
@@ -104,14 +106,25 @@ impl Text {
                 "The Mac is using this laptop",
             ),
             Status::Connected {
+                refused: Some(Refusal::Locked),
+                ..
+            } => self.pick(
+                "La Mac está bloqueada. Desbloquéala y vuelve a elegir",
+                "The Mac is locked. Unlock it and choose again",
+            ),
+            Status::Connected {
+                phase: Phase::Remote,
+                ..
+            } => self.pick(
+                "El cursor está en la Mac. Para traerlo: Ctrl + Alt + Esc",
+                "The cursor is on the Mac. To bring it back: Ctrl + Alt + Esc",
+            ),
+            Status::Connected {
                 main: Main::Mac, ..
             } => self.pick("La Mac es la principal", "The Mac is the main computer"),
-            Status::Connected { main: Main::Pc, .. } => self.pick(
-                "Esta laptop es la principal",
-                "This laptop is the main computer",
-            ),
+            Status::Connected { main: Main::Pc, .. } => self.how_to_cross(s),
         };
-        let public_note = match (public, s) {
+        let public_note = match (public, &s.status) {
             (true, Status::Off) => "",
             (true, _) => self.pick(
                 " · La red es pública: la Mac no puede conectarse",
@@ -120,6 +133,36 @@ impl Text {
             _ => "",
         };
         format!("{base}{public_note}")
+    }
+
+    /// This laptop is the main one and its cursor is here: what to do to reach the Mac.
+    fn how_to_cross(&self, s: &Shared) -> &'static str {
+        if s.hooks_failed {
+            return self.pick(
+                "Windows no dejó compartir este teclado y mouse. Sal y vuelve a abrir Crosspad",
+                "Windows did not let this keyboard and mouse be shared. Quit and open Crosspad again",
+            );
+        }
+        if !s.mac_accepts {
+            return self.pick(
+                "La Mac no acepta el cursor ahora: está bloqueada o apagada",
+                "The Mac does not accept the cursor right now: it is locked or switched off",
+            );
+        }
+        match s.toward {
+            Some(Edge::Left) => self.pick(
+                "Lleva el cursor al borde izquierdo para pasar a la Mac",
+                "Push the cursor against the left edge to reach the Mac",
+            ),
+            Some(Edge::Right) => self.pick(
+                "Lleva el cursor al borde derecho para pasar a la Mac",
+                "Push the cursor against the right edge to reach the Mac",
+            ),
+            None => self.pick(
+                "Ubica esta laptop junto a la Mac en «Ordenar equipos» de la Mac",
+                "Place this laptop beside the Mac in the Mac app's arrangement window",
+            ),
+        }
     }
 
     pub fn code_title(&self, code: &str) -> String {
@@ -213,5 +256,84 @@ impl Text {
     }
     pub fn startup_failed(&self) -> &'static str {
         self.pick("Crosspad no pudo iniciar", "Crosspad could not start")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Exposure;
+
+    fn connected(main: Main, phase: Phase) -> Shared {
+        Shared {
+            status: Status::Connected {
+                main,
+                phase,
+                refused: None,
+                blocked: false,
+            },
+            paired: true,
+            main,
+            toward: Some(Edge::Left),
+            mac_accepts: true,
+            hooks_failed: false,
+            exposure: Exposure::Network,
+            listen_failed: false,
+            code: None,
+            pairing_saved: None,
+        }
+    }
+
+    fn es(s: &Shared, admin: bool) -> String {
+        Text { lang: Lang::Es }.status(s, admin, false)
+    }
+
+    #[test]
+    fn the_status_says_who_is_the_main_one_and_what_to_do() {
+        let mac = connected(Main::Mac, Phase::Idle);
+        assert_eq!(es(&mac, false), "La Mac es la principal");
+        let mut pc = connected(Main::Pc, Phase::Idle);
+        assert!(es(&pc, false).contains("borde izquierdo"));
+        pc.toward = Some(Edge::Right);
+        assert!(es(&pc, false).contains("borde derecho"));
+        pc.mac_accepts = false;
+        assert!(es(&pc, false).contains("no acepta"));
+        let away = connected(Main::Pc, Phase::Remote);
+        assert!(es(&away, false).contains("Ctrl + Alt + Esc"));
+    }
+
+    #[test]
+    fn a_blocked_screen_says_why() {
+        let mut s = connected(Main::Mac, Phase::Idle);
+        s.status = Status::Connected {
+            main: Main::Mac,
+            phase: Phase::Idle,
+            refused: None,
+            blocked: true,
+        };
+        assert_eq!(
+            es(&s, true),
+            "Windows no deja controlar esta ventana de administrador"
+        );
+        assert_ne!(es(&s, false), es(&s, true));
+    }
+
+    #[test]
+    fn every_status_fits_in_the_tray_tooltip() {
+        // Windows cuts it at 127 characters, and "Crosspad: " goes first.
+        for lang in [Lang::Es, Lang::En] {
+            for toward in [None, Some(Edge::Left), Some(Edge::Right)] {
+                for (hooks_failed, mac_accepts) in [(false, true), (false, false), (true, true)] {
+                    let s = Shared {
+                        toward,
+                        hooks_failed,
+                        mac_accepts,
+                        ..connected(Main::Pc, Phase::Idle)
+                    };
+                    let line = Text { lang }.status(&s, false, false);
+                    assert!(line.chars().count() <= 117, "{line}");
+                }
+            }
+        }
     }
 }

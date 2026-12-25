@@ -73,6 +73,28 @@ pub fn hid_from_scan(code: u8, extended: bool) -> Option<u8> {
         .find(|&u| scan_from_hid(u) == Some(target))
 }
 
+/// The HID usage of a key as a low-level hook reports it, measured on Windows 11. `None` for keys
+/// with no usage and for the ones Windows makes up, such as the left Ctrl before AltGr (0x21D).
+pub fn hid_from_hook(vk: u32, scan: u32, extended: bool) -> Option<u8> {
+    const SIMULATED: u32 = 0x200;
+    const VK_CANCEL: u32 = 0x03; // Ctrl+Pause
+    const VK_PAUSE: u32 = 0x13;
+    const VK_SNAPSHOT: u32 = 0x2C;
+    const VK_NUMLOCK: u32 = 0x90;
+    const VK_PACKET: u32 = 0xE7; // text, not a key
+    if scan & SIMULATED != 0 {
+        return None;
+    }
+    match vk {
+        VK_PACKET => None,
+        VK_PAUSE | VK_CANCEL => Some(0x48),
+        VK_SNAPSHOT => Some(0x46),
+        VK_NUMLOCK => Some(0x53),
+        // Right Shift comes marked as extended, which its scan code is not.
+        _ => hid_from_scan(u8::try_from(scan).ok()?, extended && scan != 0x36),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyChange {
     pub usage: u8,

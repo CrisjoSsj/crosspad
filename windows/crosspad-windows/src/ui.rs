@@ -249,16 +249,16 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
 }
 
 fn status_line(a: &App) -> (String, bool) {
-    let s = a
-        .shared
-        .lock()
-        .map(|s| (s.status.clone(), s.listen_failed))
-        .unwrap_or((Status::Off, false));
     if a.stopped {
         return (a.text.stopped().to_string(), false);
     }
-    let on = s.0 != Status::Off;
-    (a.text.status(&s.0, a.admin, a.public, s.1), on)
+    let Ok(s) = a.shared.lock() else {
+        return (a.text.stopped().to_string(), false);
+    };
+    (
+        a.text.status(&s, a.admin, a.public),
+        s.status != Status::Off,
+    )
 }
 
 fn tray_add(a: &App) {
@@ -547,10 +547,7 @@ fn show_menu(x: i32, y: i32) {
     recheck_network();
     let Some((hwnd, items)) = with_app(|a| {
         let (line, on) = status_line(a);
-        let main = a.shared.lock().ok().and_then(|s| match s.status {
-            Status::Connected { main, .. } => Some(main),
-            _ => None,
-        });
+        let main = a.shared.lock().map(|s| s.main).unwrap_or(Main::Mac);
         (
             a.hwnd,
             (
@@ -587,18 +584,12 @@ fn show_menu(x: i32, y: i32) {
             ID_SHARE,
             share,
         );
-        add(sub, MF_STRING | MF_GRAYED, ID_MAIN_PC, laptop);
-        add(
-            sub,
-            MF_STRING
-                | if main != Some(Main::Pc) {
-                    MF_CHECKED
-                } else {
-                    MF_STRING
-                },
-            ID_MAIN_MAC,
-            mac,
-        );
+        let choice = |which| {
+            let mark = if main == which { MF_CHECKED } else { MF_STRING };
+            mark | if on { MF_STRING } else { MF_GRAYED }
+        };
+        add(sub, choice(Main::Pc), ID_MAIN_PC, laptop);
+        add(sub, choice(Main::Mac), ID_MAIN_MAC, mac);
         add(menu, MF_POPUP, sub.0 as usize, main_label);
         add(
             menu,
@@ -631,6 +622,7 @@ fn show_menu(x: i32, y: i32) {
         } else {
             Input::SwitchOn
         })),
+        ID_MAIN_PC => send(Command::Core(Input::ChooseMain(Main::Pc))),
         ID_MAIN_MAC => send(Command::Core(Input::ChooseMain(Main::Mac))),
         ID_PAIR => start_pairing(),
         ID_PRIVATE => open_network_settings(),
@@ -860,6 +852,10 @@ pub fn run(
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Off,
             paired: paired.is_some(),
+            main: choice.main,
+            toward: None,
+            mac_accepts: true,
+            hooks_failed: false,
             exposure,
             listen_failed: false,
             code: None,
@@ -870,6 +866,7 @@ pub fn run(
         let pc = Pc::new(fingerprint, paired, choice);
         let net = Net::new(
             poll,
+            waker.clone(),
             rx,
             pc,
             tls,

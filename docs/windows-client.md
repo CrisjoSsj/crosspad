@@ -394,6 +394,17 @@ A held key stops repeating after 1.5 seconds without a frame from the Mac, becau
 
 **Not checked, because it needs the person or would disturb the laptop:** a real UAC prompt, a real administrator window, a real lock and sleep, and a real change of network or address.
 
-### Question for the Mac side
+**Slice 6, the PC as the main one.** Checked on the laptop with `crosspad-probe away`, which plays the Mac and also injects the person's mouse and keys, so the app's hooks handle them like real ones:
 
-The long push back of 4000 units suits the tablet, but a Mac with two wide displays side by side can be wider than 4000 points. A single fast push home across both would give the PC its cursor back before the Mac edge. Suggestion: the Mac sends the width of its desktop in PLACEMENT, and the threshold is the larger of 4000 and that width.
+- Crossing out, the hidden cursor, moves, clicks, fine scrolling, Ctrl+C as ⌘C, the Windows key as Control and AltGr+Q as `0x40` alone all arrive, and nothing reaches Windows.
+- The cursor comes back after RETURN (at the same height), Ctrl + Alt + Esc, a long push home, no ENTERED, the Mac locking, the Mac taking over as the main one, the Mac hanging (3.1 s) and Crosspad itself being killed.
+- Windows 11 marks the left Ctrl it invents before AltGr with scan code `0x21D`, as expected. It marks every key it invents with `0x200`, so the app drops all of those.
+- A low-level hook sees the position the cursor would have, even past the edge of the screen, so the cursor stays where it left and nothing is recentred. An almost invisible window of 9 pixels under it hides it; if Crosspad dies, the cursor is back by itself.
+- A key or button belongs to the computer where it went down until it goes up. A Shift held while crossing is released on both sides, and a letter held while coming back does not type on the PC.
+- While the network is slower than the mouse, moves are added up, so the cursor jumps instead of lagging behind.
+
+**Not checked:** the real touchpad, above all whether Windows gives its two-finger scrolling to the hooks, a second monitor, and an administrator window appearing with the cursor on the Mac.
+
+### Long push back
+
+Settled: the width travels in ENTERED, and the threshold is the larger of 4000 and that width plus 1000. Both sides do it.

@@ -24,6 +24,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_ACTION, XBUTTON1, XBUTTON2,
 };
 
+/// Marks what this program injects, so its own hooks let it pass.
+pub const OURS: usize = 0x4350_5031;
+
 pub fn cursor() -> Point {
     let mut p = POINT::default();
     // SAFETY: plain out-parameter. Fails only on a secure desktop; the origin is then harmless.
@@ -90,7 +93,7 @@ fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
                 mouseData: data as u32,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OURS,
             },
         },
     }
@@ -174,14 +177,14 @@ impl Injector {
                         KEYBD_EVENT_FLAGS(0)
                     },
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OURS,
             },
             Some(Stroke::Pause) => KEYBDINPUT {
                 wVk: VK_PAUSE,
                 wScan: 0,
                 dwFlags: up,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OURS,
             },
             None => return false,
         };

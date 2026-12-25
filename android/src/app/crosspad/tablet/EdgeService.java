@@ -105,6 +105,7 @@ public final class EdgeService extends AccessibilityService {
     protected void onServiceConnected() {
         // USB commands and the tile can arrive while the overlays are still being attached.
         running = this;
+        AccessibilityRestarter.serviceCameUp(this);
         // A previous process may have died while the on-screen keyboard was hidden.
         getSoftKeyboardController().setShowMode(SHOW_MODE_AUTO);
         AccessoryLink.reopenAttached(this);

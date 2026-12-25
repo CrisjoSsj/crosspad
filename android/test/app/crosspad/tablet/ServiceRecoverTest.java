@@ -1,13 +1,13 @@
 package app.crosspad.tablet;
 
-/** Plain-Java tests for the one-shot accessibility restore after a process start. */
+/** Plain-Java tests for the accessibility restore after a process start. */
 public final class ServiceRecoverTest {
     private static int failures;
 
     public static void main(String[] args) {
         restoresOnlyWhenTheCrashLeftOurComponentListed();
-        neverRetriesInTheSameProcess();
         respectsAPersonWhoTurnedTheServiceOff();
+        finishesARestoreThatDiedHalfway();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
             System.exit(1);
@@ -16,21 +16,25 @@ public final class ServiceRecoverTest {
     }
 
     private static void restoresOnlyWhenTheCrashLeftOurComponentListed() {
-        check("ready", ServiceRecover.shouldRestore(true, false, true, true, false), 1);
-        check("switch off", ServiceRecover.shouldRestore(false, false, true, true, false), 0);
-        check("already running", ServiceRecover.shouldRestore(true, true, true, true, false), 0);
-        check("no permission", ServiceRecover.shouldRestore(true, false, false, true, false), 0);
-    }
-
-    private static void neverRetriesInTheSameProcess() {
-        check("already attempted", ServiceRecover.shouldRestore(true, false, true, true, true), 0);
+        check("ready", ServiceRecover.shouldRestore(true, false, true, true, false), true);
+        check("switch off", ServiceRecover.shouldRestore(false, false, true, true, false), false);
+        check("already running", ServiceRecover.shouldRestore(true, true, true, true, false), false);
+        check("no permission", ServiceRecover.shouldRestore(true, false, false, true, false), false);
     }
 
     private static void respectsAPersonWhoTurnedTheServiceOff() {
-        check("not listed", ServiceRecover.shouldRestore(true, false, true, false, false), 0);
+        check("not listed", ServiceRecover.shouldRestore(true, false, true, false, false), false);
     }
 
-    private static void check(String name, long actual, long expected) {
+    /** We took the component out ourselves, so its absence is not the person's choice. */
+    private static void finishesARestoreThatDiedHalfway() {
+        check("interrupted", ServiceRecover.shouldRestore(true, false, true, false, true), true);
+        check("interrupted, switch off", ServiceRecover.shouldRestore(false, false, true, false, true), false);
+        check("interrupted, running", ServiceRecover.shouldRestore(true, true, true, false, true), false);
+        check("interrupted, no permission", ServiceRecover.shouldRestore(true, false, false, false, true), false);
+    }
+
+    private static void check(String name, boolean actual, boolean expected) {
         if (actual != expected) {
             fail(name + ": expected " + expected + " but was " + actual);
         }

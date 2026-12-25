@@ -24,14 +24,8 @@ public final class KeepAliveService extends Service {
     private static final String TAG = "CrosspadKeepAlive";
     private static final String CHANNEL_ID = "crosspad";
     private static final int NOTIFICATION_ID = 1;
-    /** Give the system a moment to bind a service it is already restarting. */
-    private static final long RESTORE_DELAY_MS = 2000;
 
     private static volatile KeepAliveService running;
-    /** One automatic restore per process, so a failed bind cannot loop. */
-    private static volatile boolean restoreAttempted;
-
-    private boolean restoreScheduled;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -78,7 +72,6 @@ public final class KeepAliveService extends Service {
         }
         running = this;
         AccessoryLink.reopenAttached(this);
-        scheduleRestoreCheck();
         return START_STICKY;
     }
 
@@ -89,32 +82,6 @@ public final class KeepAliveService extends Service {
             running = null;
         }
         super.onDestroy();
-    }
-
-    private void scheduleRestoreCheck() {
-        if (restoreAttempted || restoreScheduled) {
-            return;
-        }
-        restoreScheduled = true;
-        mainHandler.postDelayed(this::tryRestoreService, RESTORE_DELAY_MS);
-    }
-
-    private void tryRestoreService() {
-        if (running != this) {
-            return;
-        }
-        if (ServiceRecover.shouldRestore(
-                Availability.isOn(this),
-                EdgeService.isRunning(),
-                AccessibilityRestarter.canWriteSecureSettings(this),
-                AccessibilityRestarter.isOursListed(this),
-                restoreAttempted) == 0) {
-            return;
-        }
-        restoreAttempted = true;
-        if (AccessibilityRestarter.enableOurs(this)) {
-            CrosspadTileService.beginTurningOn(this);
-        }
     }
 
     @Override

@@ -4,6 +4,8 @@
 //! crosspad-probe pair   [--yes] [host:port]   pair like the Mac; --yes confirms the code here
 //! crosspad-probe square [host:port]           enter, draw a square with the cursor, push back
 //! crosspad-probe input  [host:port]           click, drag, scroll and type into its own window
+//! crosspad-probe hold [--freeze] [host:port]  hold a button and a key until the link ends;
+//!                                            --freeze stops answering, like a hung Mac
 //! ```
 //!
 //! The default address is 127.0.0.1:47811. The probe's token and the PC's certificate
@@ -395,7 +397,8 @@ fn main() {
         Some("pair") => pair(addr, auto),
         Some("square") => square(addr),
         Some("input") => input::run(addr),
-        _ => Err("usage: crosspad-probe pair [--yes] | square | input, then [host:port]".into()),
+        Some("hold") => input::hold(addr, args.iter().any(|a| a == "--freeze")),
+        _ => Err("usage: crosspad-probe pair [--yes] | square | input | hold [--freeze], then [host:port]".into()),
     };
     if let Err(e) = result {
         eprintln!("crosspad-probe: {e}");

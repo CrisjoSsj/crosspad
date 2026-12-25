@@ -306,3 +306,40 @@ pub fn run(addr: &str) -> Result<()> {
     link.send(Frame::MacGoodbye)?;
     c.result()
 }
+
+/// Slice 5: something is held when the link ends one way or another. The laptop must release it.
+pub fn hold(addr: &str, freeze: bool) -> Result<()> {
+    let mut link = connect_as_main_mac(addr)?;
+    link.send(Frame::Enter {
+        edge: Edge::Left,
+        height: 0x8000,
+    })?;
+    link.expect("ENTERED", Duration::from_millis(1500), |f| {
+        matches!(f, Frame::Entered { .. }).then_some(())
+    })?;
+    let target = Target::open(cursor().1)?;
+    link.send(Frame::Move { dx: 100, dy: 0 })?;
+    link.send(Frame::Buttons(1))?;
+    std::thread::sleep(SETTLE);
+    if !target.has_focus() {
+        link.send(Frame::Buttons(0))?;
+        return Err("the test window did not get the focus; nothing typed".into());
+    }
+    link.send(report(0b10, &[0x05]))?;
+    std::thread::sleep(SETTLE);
+    println!("holding {:?}", held_now());
+    if freeze {
+        std::thread::sleep(Duration::from_secs(5));
+        return Ok(());
+    }
+    loop {
+        match link.next(Duration::from_secs(1)) {
+            Ok(Some(Frame::Pong) | None) => {}
+            Ok(Some(f)) => println!("got {}", crate::name(&f)),
+            Err(e) => {
+                println!("ended: {e}");
+                return Ok(());
+            }
+        }
+    }
+}

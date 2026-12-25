@@ -23,6 +23,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
+use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::Controls::{
     TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_COMMON_BUTTON_FLAGS,
     TDCBF_CANCEL_BUTTON, TDCBF_CLOSE_BUTTON, TDE_CONTENT, TDF_ALLOW_DIALOG_CANCELLATION,
@@ -36,14 +37,16 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetMessageW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, TrackPopupMenu,
-    TranslateMessage, HICON, HMENU, ICONINFO, IDCANCEL, MB_ICONERROR, MB_OK, MF_CHECKED, MF_GRAYED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_NULL,
-    WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
+    DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, MessageBoxW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
+    SetTimer, TrackPopupMenu, TranslateMessage, HICON, HMENU, ICONINFO, IDCANCEL, MB_ICONERROR,
+    MB_OK, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, SW_SHOWNORMAL,
+    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_APP,
+    WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_NULL, WM_POWERBROADCAST, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
 };
 
+use crate::desktop;
 use crate::net::{self, Command, Exposure, Net, Shared};
 use crate::netcheck;
 use crate::store::log;
@@ -54,6 +57,8 @@ pub const WM_STATUS: u32 = WM_APP + 2;
 pub const WM_SHOWCODE: u32 = WM_APP + 3;
 pub const WM_HIDECODE: u32 = WM_APP + 4;
 pub const WM_NETDIED: u32 = WM_APP + 5;
+const WM_DESKTOP: u32 = WM_APP + 6;
+const WM_NETWORK: u32 = WM_APP + 7;
 
 const ID_SHARE: usize = 1;
 const ID_MAIN_PC: usize = 2;
@@ -70,7 +75,15 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const WTS_SESSION_LOCK: usize = 7;
 const WTS_SESSION_UNLOCK: usize = 8;
 const PBT_APMSUSPEND: usize = 4;
+const PBT_APMRESUMESUSPEND: usize = 7;
 const PBT_APMRESUMEAUTOMATIC: usize = 0x12;
+
+const TIMER_DESKTOP: usize = 1;
+const TIMER_NETWORK: usize = 2;
+/// A switch of desktop is announced while it happens; look once more when it is over.
+const DESKTOP_SETTLES_MS: u32 = 400;
+/// Joining a network fires several events; answer them once.
+const NETWORK_SETTLES_MS: u32 = 1_500;
 
 /// A window handle the network thread can post to.
 #[derive(Clone, Copy)]
@@ -97,6 +110,10 @@ struct App {
     taskbar_created: u32,
     locked: bool,
     asleep: bool,
+    /// The lock screen or an administrator prompt has the screen.
+    secure: bool,
+    /// An administrator window has the focus.
+    admin: bool,
     public: bool,
     stopped: bool,
     code_dialog: bool,
@@ -108,6 +125,8 @@ thread_local! {
 
 /// The open code dialog, so the network thread's "hide" can close it.
 static DIALOG: AtomicIsize = AtomicIsize::new(0);
+/// Where the callbacks that carry no context post to.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static CLOSING_BY_PROGRAM: AtomicBool = AtomicBool::new(false);
 
 /// Short borrows only: modal loops (menus, dialogs) re-enter the window procedure.
@@ -239,7 +258,7 @@ fn status_line(a: &App) -> (String, bool) {
         return (a.text.stopped().to_string(), false);
     }
     let on = s.0 != Status::Off;
-    (a.text.status(&s.0, a.public, s.1), on)
+    (a.text.status(&s.0, a.admin, a.public, s.1), on)
 }
 
 fn tray_add(a: &App) {
@@ -510,18 +529,16 @@ fn network_is_public() -> bool {
 
 fn recheck_network() {
     let public = network_is_public();
-    let paired_or_pairing = with_app(|a| {
+    let Some(exposure) = with_app(|a| {
         a.public = public;
-        a.shared
+        let (paired, pairing) = a
+            .shared
             .lock()
-            .map(|s| !matches!(s.status, Status::Waiting { paired: false } | Status::Off))
-            .unwrap_or(false)
-    })
-    .unwrap_or(false);
-    let exposure = if !public && paired_or_pairing {
-        Exposure::Network
-    } else {
-        Exposure::Loopback
+            .map(|s| (s.paired, matches!(s.status, Status::Pairing { .. })))
+            .unwrap_or_default();
+        net::exposure_for(public, paired, pairing)
+    }) else {
+        return;
     };
     send(Command::Expose(exposure));
 }
@@ -637,8 +654,46 @@ fn quit() {
 }
 
 fn set_blocked() {
-    let blocked = with_app(|a| a.locked || a.asleep).unwrap_or(false);
+    let blocked = with_app(|a| {
+        tray_refresh(a);
+        a.locked || a.asleep || a.secure || a.admin
+    })
+    .unwrap_or(false);
     send(Command::Core(Input::Blocked(blocked)));
+}
+
+/// Who has the screen now: the person's desktop, a secure one, or an administrator window.
+fn look_at_desktop() {
+    let secure = desktop::is_secure();
+    let admin = desktop::admin_window_in_front();
+    let changed = with_app(|a| {
+        let was = (a.secure, a.admin);
+        a.secure = secure;
+        a.admin = admin.unwrap_or(a.admin);
+        was != (a.secure, a.admin)
+    });
+    if changed == Some(true) {
+        log(&format!(
+            "secure desktop {secure}, administrator window {admin:?}"
+        ));
+        set_blocked();
+    }
+}
+
+fn post_to_window(msg: u32) {
+    UiPost(WINDOW.load(Ordering::SeqCst)).post(msg);
+}
+
+unsafe extern "system" fn desktop_event(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    post_to_window(WM_DESKTOP);
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -679,7 +734,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_WTSSESSION_CHANGE => {
             match wparam.0 {
                 WTS_SESSION_LOCK => with_app(|a| a.locked = true),
-                WTS_SESSION_UNLOCK => with_app(|a| a.locked = false),
+                // Somebody is there, so it is awake even if the resume message was lost.
+                WTS_SESSION_UNLOCK => with_app(|a| (a.locked, a.asleep) = (false, false)),
                 _ => return LRESULT(0),
             };
             set_blocked();
@@ -691,14 +747,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     with_app(|a| a.asleep = true);
                     set_blocked();
                 }
-                PBT_APMRESUMEAUTOMATIC => {
+                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => {
                     with_app(|a| a.asleep = false);
                     send(Command::Core(Input::Woke));
                     set_blocked();
+                    // The laptop may wake up somewhere else.
+                    post_to_window(WM_NETWORK);
                 }
                 _ => {}
             }
             LRESULT(1)
+        }
+        WM_DESKTOP => {
+            look_at_desktop();
+            // SAFETY: a timer of our own window; setting it again only restarts it.
+            unsafe { SetTimer(Some(hwnd), TIMER_DESKTOP, DESKTOP_SETTLES_MS, None) };
+            LRESULT(0)
+        }
+        WM_NETWORK => {
+            // SAFETY: as above.
+            unsafe { SetTimer(Some(hwnd), TIMER_NETWORK, NETWORK_SETTLES_MS, None) };
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            // SAFETY: each timer runs once.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), wparam.0);
+            }
+            match wparam.0 {
+                TIMER_DESKTOP => look_at_desktop(),
+                TIMER_NETWORK => {
+                    recheck_network();
+                    send(Command::NetworkChanged);
+                    with_app(|a| tray_refresh(a));
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        // Signing out or shutting down: give the cursor back and release everything first.
+        WM_ENDSESSION if wparam.0 != 0 => {
+            quit();
+            LRESULT(0)
         }
         WM_DESTROY => {
             // SAFETY: ends this thread's message loop.
@@ -766,13 +856,10 @@ pub fn run(
         }
 
         let public = network_is_public();
-        let exposure = if paired.is_some() && !public {
-            Exposure::Network
-        } else {
-            Exposure::Loopback
-        };
+        let exposure = net::exposure_for(public, paired.is_some(), false);
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Off,
+            paired: paired.is_some(),
             exposure,
             listen_failed: false,
             code: None,
@@ -808,12 +895,21 @@ pub fn run(
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             locked: false,
             asleep: false,
+            secure: false,
+            admin: false,
             public,
             stopped: false,
             code_dialog: false,
         };
         tray_add(&app);
         APP.with(|a| *a.borrow_mut() = Some(app));
+        WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
+        let desktop_watch = desktop::Watch::start(Some(desktop_event));
+        if !desktop_watch.complete() {
+            log("administrator windows will not be noticed");
+        }
+        let _network_watch = netcheck::Watch::start(|| post_to_window(WM_NETWORK));
+        look_at_desktop();
         log(&format!("started; exposure {exposure:?}"));
         // Debug builds only: pair the probe over loopback, which never leaves this PC, so the
         // walking skeleton can be tested without touching the network or the firewall.

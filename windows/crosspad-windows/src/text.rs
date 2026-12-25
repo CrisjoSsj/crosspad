@@ -56,7 +56,7 @@ impl Text {
         self.pick("Salir", "Quit")
     }
 
-    pub fn status(&self, s: &Status, public: bool, listen_failed: bool) -> String {
+    pub fn status(&self, s: &Status, admin: bool, public: bool, listen_failed: bool) -> String {
         if listen_failed {
             return self
                 .pick(
@@ -80,6 +80,10 @@ impl Text {
             Status::Pairing { code: Some(_) } => self.pick(
                 "Compara el código con la Mac",
                 "Compare the code with the Mac",
+            ),
+            Status::Connected { blocked: true, .. } if admin => self.pick(
+                "Windows no deja controlar esta ventana de administrador",
+                "Windows does not allow control of this administrator window",
             ),
             Status::Connected { blocked: true, .. } => self.pick(
                 "Windows no deja controlar esta pantalla ahora",

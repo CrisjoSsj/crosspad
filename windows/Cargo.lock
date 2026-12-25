@@ -89,6 +89,7 @@ dependencies = [
  "ring",
  "rustls",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

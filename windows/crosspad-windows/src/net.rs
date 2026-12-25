@@ -33,14 +33,27 @@ pub enum Exposure {
     Network,
 }
 
+/// Reachable from the network only when it is private and a Mac has a reason to connect. Being
+/// switched off does not matter here: switching on again must find the right answer.
+pub fn exposure_for(public: bool, paired: bool, pairing: bool) -> Exposure {
+    if !public && (paired || pairing) {
+        Exposure::Network
+    } else {
+        Exposure::Loopback
+    }
+}
+
 pub enum Command {
     Core(Input),
     Expose(Exposure),
+    /// An address or a network changed: announce the service again.
+    NetworkChanged,
 }
 
 /// What the tray shows. Written here, read by the UI thread after a post.
 pub struct Shared {
     pub status: Status,
+    pub paired: bool,
     pub exposure: Exposure,
     pub listen_failed: bool,
     pub code: Option<String>,
@@ -226,6 +239,11 @@ impl Net {
                             self.rebind();
                         }
                         self.publish();
+                    }
+                }
+                Ok(Command::NetworkChanged) => {
+                    if self.discovery.take().is_some() {
+                        self.discovery = Discovery::register(&self.fingerprint);
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -519,6 +537,7 @@ impl Net {
                     log(&format!("status {}", describe(&status)));
                 }
                 s.status = status;
+                s.paired = self.pc.is_paired();
                 s.exposure = self.exposure;
                 changed
             }
@@ -535,4 +554,17 @@ pub fn poll_and_waker() -> std::io::Result<(Poll, Arc<Waker>)> {
     let poll = Poll::new()?;
     let waker = Arc::new(Waker::new(poll.registry(), WAKER)?);
     Ok((poll, waker))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_network_is_used_only_when_private_and_needed() {
+        assert_eq!(exposure_for(false, true, false), Exposure::Network);
+        assert_eq!(exposure_for(false, false, true), Exposure::Network);
+        assert_eq!(exposure_for(false, false, false), Exposure::Loopback);
+        assert_eq!(exposure_for(true, true, true), Exposure::Loopback);
+    }
 }

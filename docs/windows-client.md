@@ -379,6 +379,21 @@ Two fixes came first: at most eight connections at a time, counting the Mac's li
 
 A held key stops repeating after 1.5 seconds without a frame from the Mac, because its release may be stuck in the network. PING every second keeps it going.
 
+**Slice 5, every way back.** Checked on the laptop with a mouse button, Shift and a letter held through `crosspad-probe hold`:
+
+| Way out of `active` | Everything released after |
+| --- | --- |
+| Lock and sleep (the messages Windows sends, posted to the app; the laptop was not locked) | 0.02 s |
+| The Mac app killed | 0.08 s |
+| The Mac app hangs with the connection open | 3.0 s |
+| Signing out of Windows, which now quits the app in order | 0.03 s |
+
+- An administrator window in front and the secure desktop (UAC, lock screen) count as blocked. The app compares the integrity level of the process that owns the window with its own, on `EVENT_SYSTEM_FOREGROUND` and `EVENT_SYSTEM_DESKTOPSWITCH`. The status text names the administrator window.
+- The app notices by itself when the network is marked as private or public and when an address changes. It then listens where it should and announces `_crosspad._tcp` again; before, it only looked when it started or its menu opened.
+- Switching off and on again used to leave it listening on loopback only, so the Mac could not come back. Fixed.
+
+**Not checked, because it needs the person or would disturb the laptop:** a real UAC prompt, a real administrator window, a real lock and sleep, and a real change of network or address.
+
 ### Question for the Mac side
 
 The long push back of 4000 units suits the tablet, but a Mac with two wide displays side by side can be wider than 4000 points. A single fast push home across both would give the PC its cursor back before the Mac edge. Suggestion: the Mac sends the width of its desktop in PLACEMENT, and the threshold is the larger of 4000 and that width.

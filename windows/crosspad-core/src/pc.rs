@@ -313,6 +313,11 @@ impl Pc {
         self.choice
     }
 
+    /// A Mac may connect, now or later, whether or not sharing is on.
+    pub fn is_paired(&self) -> bool {
+        self.paired.is_some()
+    }
+
     pub fn is_settled(&self) -> bool {
         self.link.as_ref().is_some_and(|l| l.settle.is_none())
     }

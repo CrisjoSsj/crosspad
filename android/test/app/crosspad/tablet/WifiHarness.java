@@ -35,7 +35,7 @@ public final class WifiHarness {
         WifiPointer pointer = new WifiPointer(2560, 1600, 2f, false);
         HarnessListener listener = new HarnessListener(pointer);
         WifiServer server = new WifiServer(
-                () -> open(context, port),
+                () -> java.util.List.of(open(context, port)),
                 new WifiServer.Keys() {
                     @Override
                     public boolean hasKey() {

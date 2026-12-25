@@ -20,6 +20,10 @@ final class SessionGate {
         }
     }
 
+    synchronized boolean isLinked() {
+        return session != 0;
+    }
+
     synchronized void left() {
         visit++;
     }

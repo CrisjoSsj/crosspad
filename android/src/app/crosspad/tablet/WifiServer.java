@@ -16,11 +16,12 @@ import javax.net.ssl.SSLSocket;
 
 /**
  * TLS server for Crosspad's Wi-Fi link. Android types stay outside: the caller supplies the
- * listening socket, the HMAC prover, the certificate fingerprint and the frame listener.
+ * listening sockets, the HMAC prover, the certificate fingerprint and the frame listener.
  */
 final class WifiServer {
     interface Sockets {
-        ServerSocket open() throws IOException;
+        /** One listening socket for each address; at least one. */
+        List<? extends ServerSocket> open() throws IOException;
     }
 
     interface Keys {
@@ -69,11 +70,11 @@ final class WifiServer {
     private final Object gate = new Object();
 
     private volatile boolean running;
-    private volatile ServerSocket server;
+    private List<ServerSocket> listening = List.of();
     private Session proven;
     private int sessionSeq;
     private final List<Session> unproven = new ArrayList<>();
-    private Thread acceptThread;
+    private final List<Thread> acceptThreads = new ArrayList<>();
     private Thread watchThread;
 
     WifiServer(Sockets sockets, Keys keys, byte[] fingerprint, Listener listener) {
@@ -91,18 +92,21 @@ final class WifiServer {
     }
 
     void start() throws IOException {
-        ServerSocket opened = sockets.open();
+        List<ServerSocket> opened = List.copyOf(sockets.open());
         synchronized (gate) {
             if (running) {
-                closeQuietly(opened);
+                opened.forEach(WifiServer::closeQuietly);
                 return;
             }
-            server = opened;
+            listening = opened;
             running = true;
+            for (ServerSocket socket : opened) {
+                Thread accept = new Thread(() -> acceptLoop(socket), "crosspad-wifi-accept");
+                accept.setDaemon(true);
+                acceptThreads.add(accept);
+                accept.start();
+            }
         }
-        acceptThread = new Thread(() -> acceptLoop(opened), "crosspad-wifi-accept");
-        acceptThread.setDaemon(true);
-        acceptThread.start();
         watchThread = new Thread(this::watchLoop, "crosspad-wifi-watch");
         watchThread.setDaemon(true);
         watchThread.start();
@@ -125,13 +129,16 @@ final class WifiServer {
     }
 
     void stop() {
-        ServerSocket listening;
+        List<ServerSocket> sockets;
+        List<Thread> accepting;
         List<Session> closing = new ArrayList<>();
         int lostId = 0;
         synchronized (gate) {
             running = false;
-            listening = server;
-            server = null;
+            sockets = listening;
+            listening = List.of();
+            accepting = List.copyOf(acceptThreads);
+            acceptThreads.clear();
             if (proven != null) {
                 lostId = proven.id;
                 closing.add(proven);
@@ -140,18 +147,14 @@ final class WifiServer {
             closing.addAll(unproven);
             unproven.clear();
         }
-        if (listening != null) {
-            closeQuietly(listening);
-        }
+        sockets.forEach(WifiServer::closeQuietly);
         for (Session session : closing) {
             session.close();
         }
         if (lostId != 0) {
             listener.onLost(lostId);
         }
-        if (acceptThread != null) {
-            acceptThread.interrupt();
-        }
+        accepting.forEach(Thread::interrupt);
         if (watchThread != null) {
             watchThread.interrupt();
         }

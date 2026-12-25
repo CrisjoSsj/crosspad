@@ -10,6 +10,7 @@ public final class SessionGateTest {
         currentVisitMouseIsAccepted();
         aReplacedSessionIsCleanedUpOnce();
         aLateLossDoesNotTouchTheNewOwner();
+        aReplacedSessionLeavesTheMacLinked();
         if (failures > 0) {
             System.out.println(failures + " FAILED");
             System.exit(1);
@@ -62,6 +63,18 @@ public final class SessionGateTest {
         check("taking over releases the old input", gate.takeInput(2) ? 1 : 0, 1);
         check("the late loss is ignored", gate.loseInput(1) ? 1 : 0, 0);
         check("the new owner is still released on its own loss", gate.loseInput(2) ? 1 : 0, 1);
+    }
+
+    /** The Wi-Fi low latency mode follows this: it must survive a reconnect and end with the last link. */
+    private static void aReplacedSessionLeavesTheMacLinked() {
+        SessionGate gate = new SessionGate();
+        check("not linked at first", gate.isLinked() ? 1 : 0, 0);
+        gate.begin(1);
+        gate.begin(2);
+        gate.end(1);
+        check("still linked after the old one's loss", gate.isLinked() ? 1 : 0, 1);
+        gate.end(2);
+        check("not linked after the last loss", gate.isLinked() ? 1 : 0, 0);
     }
 
     private static void check(String name, long actual, long expected) {

@@ -28,6 +28,7 @@ sources=(
   "$HERE/src/app/crosspad/tablet/KeyboardTranslator.java"
   "$HERE/src/app/crosspad/tablet/HidKeys.java"
   "$HERE/src/app/crosspad/tablet/WifiRetry.java"
+  "$HERE/src/app/crosspad/tablet/WifiAddresses.java"
   "$HERE/src/app/crosspad/tablet/DockVisit.java"
   "$HERE/src/app/crosspad/tablet/SessionGate.java"
   "$HERE/src/app/crosspad/tablet/KeyboardMode.java"
@@ -51,6 +52,7 @@ sources=(
   "$HERE/test/app/crosspad/tablet/KeyboardTranslatorTest.java"
   "$HERE/test/app/crosspad/tablet/HidKeysTest.java"
   "$HERE/test/app/crosspad/tablet/WifiRetryTest.java"
+  "$HERE/test/app/crosspad/tablet/WifiAddressesTest.java"
   "$HERE/test/app/crosspad/tablet/DockVisitTest.java"
   "$HERE/test/app/crosspad/tablet/SessionGateTest.java"
   "$HERE/test/app/crosspad/tablet/KeyboardModeTest.java"
@@ -77,6 +79,7 @@ java -cp "$OUT" app.crosspad.tablet.GestureQueueTest
 java -cp "$OUT" app.crosspad.tablet.KeyboardTranslatorTest
 java -cp "$OUT" app.crosspad.tablet.HidKeysTest
 java -cp "$OUT" app.crosspad.tablet.WifiRetryTest
+java -cp "$OUT" app.crosspad.tablet.WifiAddressesTest
 java -cp "$OUT" app.crosspad.tablet.DockVisitTest
 java -cp "$OUT" app.crosspad.tablet.SessionGateTest
 java -cp "$OUT" app.crosspad.tablet.KeyboardModeTest

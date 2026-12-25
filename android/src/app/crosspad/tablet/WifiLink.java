@@ -9,13 +9,17 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Handler;
 import android.util.Log;
 
 import java.io.IOException;
-import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.locks.LockSupport;
 
@@ -23,7 +27,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 
 /**
- * Binds Crosspad's Wi-Fi server to the tablet's Wi-Fi address and announces it.
+ * Binds Crosspad's Wi-Fi server to the tablet's Wi-Fi addresses and announces it.
  * A failure here is logged and does not touch the USB or adb links.
  */
 final class WifiLink {
@@ -50,9 +54,11 @@ final class WifiLink {
     private final WifiRetry retry = new WifiRetry();
     private final Runnable retryBind = this::retryIfStillUp;
     private final SessionGate sessions = new SessionGate();
+    /** Without it Wi-Fi power saving holds packets for up to half a second and the cursor stutters. */
+    private final WifiManager.WifiLock lowLatency;
 
     private WifiServer server;
-    private InetAddress boundAddress;
+    private List<InetAddress> boundAddresses = List.of();
     private Network wifiNetwork;
     private boolean registered;
     private NsdManager.RegistrationListener announcement;
@@ -88,6 +94,9 @@ final class WifiLink {
         this.host = host;
         this.connectivity = context.getSystemService(ConnectivityManager.class);
         this.nsd = context.getSystemService(NsdManager.class);
+        this.lowLatency = this.context.getSystemService(WifiManager.class)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "crosspad:link");
+        lowLatency.setReferenceCounted(false);
     }
 
     void start() {
@@ -119,8 +128,24 @@ final class WifiLink {
             registered = false;
         }
         unbind(true);
+        updateLatencyMode();
         if (player != null) {
             player.interrupt();
+        }
+    }
+
+    /** Only while a Mac is linked, because it costs battery; Android applies it with the screen on. */
+    private void updateLatencyMode() {
+        synchronized (lowLatency) {
+            try {
+                if (running && sessions.isLinked()) {
+                    lowLatency.acquire();
+                } else if (lowLatency.isHeld()) {
+                    lowLatency.release();
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Could not change the Wi-Fi latency mode: " + e.getMessage());
+            }
         }
     }
 
@@ -141,21 +166,21 @@ final class WifiLink {
             return;
         }
         LinkProperties properties = connectivity.getLinkProperties(network);
-        InetAddress address = wifiAddress(properties);
-        if (address == null) {
+        List<InetAddress> addresses = wifiAddresses(properties);
+        if (addresses.isEmpty()) {
             return;
         }
-        if (server != null && address.equals(boundAddress)) {
+        if (server != null && addresses.equals(boundAddresses)) {
             return;
         }
         closeServer(false);
         wifiNetwork = network;
-        boundAddress = address;
+        boundAddresses = addresses;
         try {
             SSLContext ssl = WifiCertificate.sslContext();
             byte[] fingerprint = WifiCertificate.fingerprint();
             server = new WifiServer(
-                    () -> open(ssl, address),
+                    () -> openAll(ssl, addresses, properties.getInterfaceName()),
                     new WifiServer.Keys() {
                         @Override
                         public boolean hasKey() {
@@ -177,7 +202,7 @@ final class WifiLink {
             Log.w(TAG, "Could not start the Wi-Fi link: " + e.getMessage());
             WifiServer failed = server;
             server = null;
-            boundAddress = null;
+            boundAddresses = List.of();
             if (failed != null) {
                 Thread closer = new Thread(failed::stop, "crosspad-wifi-close");
                 closer.start();
@@ -197,7 +222,7 @@ final class WifiLink {
     private void closeServer(boolean releaseNow) {
         WifiServer current = server;
         server = null;
-        boundAddress = null;
+        boundAddresses = List.of();
         mouseQueue.clear();
         if (current != null) {
             // TLS close_notify is a network write; Android rejects it on the main thread.
@@ -279,7 +304,7 @@ final class WifiLink {
         }
     }
 
-    private SSLServerSocket open(SSLContext ssl, InetAddress address) throws IOException {
+    private static SSLServerSocket open(SSLContext ssl, InetAddress address) throws IOException {
         SSLServerSocket socket = (SSLServerSocket) ssl.getServerSocketFactory().createServerSocket();
         socket.setReuseAddress(true);
         socket.bind(new InetSocketAddress(address, WifiProtocol.PORT));
@@ -287,24 +312,31 @@ final class WifiLink {
         return socket;
     }
 
-    private static InetAddress wifiAddress(LinkProperties properties) {
-        if (properties == null) {
-            return null;
-        }
-        InetAddress ipv6 = null;
-        for (LinkAddress link : properties.getLinkAddresses()) {
-            InetAddress address = link.getAddress();
-            if (address.isLoopbackAddress() || address.isAnyLocalAddress() || address.isLinkLocalAddress()) {
-                continue;
-            }
-            if (address instanceof Inet4Address) {
-                return address;
-            }
-            if (ipv6 == null) {
-                ipv6 = address;
+    /** The main address must open; without the IPv6 one the link still works on most networks. */
+    private static List<SSLServerSocket> openAll(SSLContext ssl, List<InetAddress> addresses, String interfaceName)
+            throws IOException {
+        List<SSLServerSocket> sockets = new ArrayList<>();
+        sockets.add(open(ssl, addresses.get(0)));
+        for (InetAddress address : addresses.subList(1, addresses.size())) {
+            try {
+                // Android gives link-local addresses without their interface, and binding needs it.
+                sockets.add(open(ssl, Inet6Address.getByAddress(
+                        null, address.getAddress(), NetworkInterface.getByName(interfaceName))));
+            } catch (IOException e) {
+                Log.w(TAG, "Listening without IPv6: " + e.getClass().getSimpleName());
             }
         }
-        return ipv6;
+        return sockets;
+    }
+
+    private static List<InetAddress> wifiAddresses(LinkProperties properties) {
+        List<InetAddress> available = new ArrayList<>();
+        if (properties != null) {
+            for (LinkAddress link : properties.getLinkAddresses()) {
+                available.add(link.getAddress());
+            }
+        }
+        return WifiAddresses.choose(available);
     }
 
     private void playMouse() {
@@ -338,12 +370,14 @@ final class WifiLink {
         @Override
         public void onLinked(int session) {
             sessions.begin(session);
+            updateLatencyMode();
             CrosspadTileService.refresh(context);
         }
 
         @Override
         public void onLost(int session) {
             sessions.end(session);
+            updateLatencyMode();
             mouseQueue.clear();
             main.post(() -> {
                 // A newer session may already be live; release only what the lost one held.

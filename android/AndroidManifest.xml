@@ -17,6 +17,8 @@
     <!-- Satisfies the connectedDevice prerequisite on Wi-Fi, when no USB accessory is attached. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Holds the Wi-Fi low latency mode while the Mac is linked; the screen still sleeps as usual. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Optional: without it the foreground service still runs; the notification may stay hidden. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

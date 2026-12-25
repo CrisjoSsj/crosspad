@@ -55,6 +55,8 @@ public final class WifiServerTest {
         framesAfterLostAreNotDispatched(serverContext, fingerprint, key);
         stopDuringPromotionClosesTheSession(serverContext, fingerprint, key);
 
+        bothAddressesReachTheSameServer(serverContext, fingerprint, key);
+
         deleteTree(dir);
         if (failures > 0) {
             System.out.println(failures + " FAILED");
@@ -73,6 +75,34 @@ public final class WifiServerTest {
             check("linked", harness.linked.await(1, TimeUnit.SECONDS) ? 1 : 0, 1);
             client.close();
         }
+    }
+
+    /** Some routers lose IPv4 address requests between devices, so IPv6 must reach the same server. */
+    private static void bothAddressesReachTheSameServer(SSLContext context, byte[] fingerprint, byte[] key)
+            throws Exception {
+        Harness harness = Harness.start(context, fingerprint, key, 2000, 2000);
+        try {
+            Client first = harness.connect();
+            first.handshake(key, fingerprint);
+            checkBytes("greeting over IPv4", first.read(7), EdgeEvents.greeting(true));
+            Client second = new Client(clientSocket("::1", harness.port));
+            second.handshake(key, fingerprint);
+            checkBytes("greeting over IPv6", second.read(7), EdgeEvents.greeting(true));
+            check("the newest replaces the other address", first.readOrEnd(1) ? 1 : 0, 1);
+            second.close();
+        } finally {
+            harness.close();
+        }
+        for (String host : new String[] {"127.0.0.1", "::1"}) {
+            boolean refused = false;
+            try {
+                clientSocket(host, harness.port).close();
+            } catch (IOException e) {
+                refused = true;
+            }
+            check("stop closes " + host, refused ? 1 : 0, 1);
+        }
+        check("a stop is not a failure", harness.listener.acceptEnded, 0);
     }
 
     private static void framesSplitAcrossReads(SSLContext context, byte[] fingerprint, byte[] key)
@@ -416,6 +446,10 @@ public final class WifiServerTest {
     }
 
     private static SSLSocket clientSocket(int port) throws Exception {
+        return clientSocket("127.0.0.1", port);
+    }
+
+    private static SSLSocket clientSocket(String host, int port) throws Exception {
         SSLContext context = SSLContext.getInstance("TLSv1.3");
         context.init(null, new TrustManager[] {new X509TrustManager() {
             @Override
@@ -432,7 +466,8 @@ public final class WifiServerTest {
             }
         }}, new SecureRandom());
         SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket();
-        socket.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+        socket.connect(new InetSocketAddress(host, port), 2000);
+        socket.setSoTimeout(5000);
         socket.setEnabledProtocols(new String[] {"TLSv1.3"});
         socket.startHandshake();
         socket.setSoTimeout(3000);
@@ -510,7 +545,7 @@ public final class WifiServerTest {
             probe.close();
             RecordingListener listener = new RecordingListener();
             WifiServer server = new WifiServer(
-                    () -> open(context, port),
+                    () -> List.of(open(context, "127.0.0.1", port), open(context, "::1", port)),
                     keys,
                     fingerprint,
                     listener,
@@ -553,10 +588,10 @@ public final class WifiServerTest {
             server.stop();
         }
 
-        private static ServerSocket open(SSLContext context, int port) throws IOException {
+        private static ServerSocket open(SSLContext context, String host, int port) throws IOException {
             SSLServerSocket socket = (SSLServerSocket) context.getServerSocketFactory().createServerSocket();
             socket.setReuseAddress(true);
-            socket.bind(new InetSocketAddress("127.0.0.1", port));
+            socket.bind(new InetSocketAddress(host, port));
             socket.setEnabledProtocols(new String[] {"TLSv1.3"});
             return socket;
         }
@@ -565,6 +600,7 @@ public final class WifiServerTest {
     private static final class RecordingListener implements WifiServer.Listener {
         Harness harness;
         volatile boolean linked;
+        volatile int acceptEnded;
         volatile Boolean cursor;
         volatile Runnable blockGreeting;
         final List<Integer> commands = new CopyOnWriteArrayList<>();
@@ -637,6 +673,7 @@ public final class WifiServerTest {
 
         @Override
         public void onAcceptEnded() {
+            acceptEnded++;
         }
     }
 

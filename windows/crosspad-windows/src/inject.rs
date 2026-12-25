@@ -4,6 +4,7 @@
 
 use crosspad_core::geometry::{Desktop, Point, Rect};
 use crosspad_core::keys::{scan_from_hid, ButtonChange, KeyChange, Stroke};
+use crosspad_core::pc::KeyRepeat;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -18,8 +19,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_PAUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
+    GetCursorPos, GetSystemMetrics, SystemParametersInfoW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SPI_GETKEYBOARDDELAY, SPI_GETKEYBOARDSPEED,
+    SYSTEM_PARAMETERS_INFO_ACTION, XBUTTON1, XBUTTON2,
 };
 
 pub fn cursor() -> Point {
@@ -55,6 +57,27 @@ pub fn desktop() -> Desktop {
         );
     }
     Desktop::new(list)
+}
+
+/// The delay and speed the person chose in Windows' keyboard settings.
+pub fn key_repeat() -> KeyRepeat {
+    let read = |what: SYSTEM_PARAMETERS_INFO_ACTION, default: u32| {
+        let mut v = default;
+        // SAFETY: both settings write one 32-bit value into `v`.
+        let _ = unsafe {
+            SystemParametersInfoW(
+                what,
+                0,
+                Some(&mut v as *mut u32 as *mut _),
+                Default::default(),
+            )
+        };
+        v
+    };
+    KeyRepeat::from_windows(
+        read(SPI_GETKEYBOARDDELAY, 1),
+        read(SPI_GETKEYBOARDSPEED, 31),
+    )
 }
 
 fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {

@@ -3,13 +3,16 @@
 //! ```text
 //! crosspad-probe pair   [--yes] [host:port]   pair like the Mac; --yes confirms the code here
 //! crosspad-probe square [host:port]           enter, draw a square with the cursor, push back
+//! crosspad-probe input  [host:port]           click, drag, scroll and type into its own window
 //! ```
 //!
 //! The default address is 127.0.0.1:47811. The probe's token and the PC's certificate
 //! fingerprint are sealed with DPAPI under `%LOCALAPPDATA%\Crosspad\probe-mac.bin`.
 
-#[path = "../src/dpapi.rs"]
+#[path = "../../src/dpapi.rs"]
 mod dpapi;
+mod input;
+mod target;
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
@@ -279,7 +282,8 @@ fn cursor() -> (i32, i32) {
     (p.x, p.y)
 }
 
-fn square(addr: &str) -> Result<()> {
+/// Connects with the stored token and settles with the Mac as the main one, on the PC's left.
+fn connect_as_main_mac(addr: &str) -> Result<Link> {
     let sealed =
         std::fs::read(state_path()).map_err(|_| "not paired yet: run `pair` first".to_string())?;
     let plain = dpapi::unprotect(&sealed).map_err(|e| e.to_string())?;
@@ -326,7 +330,11 @@ fn square(addr: &str) -> Result<()> {
         return Err("the PC is the main one; the probe only plays the main Mac".into());
     }
     link.send(Frame::Placement(Edge::Left))?;
+    Ok(link)
+}
 
+fn square(addr: &str) -> Result<()> {
+    let mut link = connect_as_main_mac(addr)?;
     let started = Instant::now();
     link.send(Frame::Enter {
         edge: Edge::Left,
@@ -386,7 +394,8 @@ fn main() {
     let result = match rest.first().map(|s| s.as_str()) {
         Some("pair") => pair(addr, auto),
         Some("square") => square(addr),
-        _ => Err("usage: crosspad-probe pair [--yes] [host:port] | square [host:port]".into()),
+        Some("input") => input::run(addr),
+        _ => Err("usage: crosspad-probe pair [--yes] | square | input, then [host:port]".into()),
     };
     if let Err(e) = result {
         eprintln!("crosspad-probe: {e}");

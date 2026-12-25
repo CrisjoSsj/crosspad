@@ -27,6 +27,9 @@ pub const ENTERED_LIMIT: Millis = 1_500;
 pub const PAIRING_WINDOW: Millis = 120_000;
 pub const PAIR_ANSWER_LIMIT: Millis = 60_000;
 pub const PAIR_ATTEMPT_LIMIT: Millis = 120_000;
+/// The Mac sends PING every second. With this much silence a key release may be on its way, so
+/// a held key stops repeating until something arrives.
+pub const REPEAT_SILENCE: Millis = 1_500;
 pub const LONG_PUSH_MIN: i64 = 4_000;
 pub const LONG_PUSH_MARGIN: i64 = 1_000;
 /// The Mac needs one or two; the limit keeps anybody on the network from filling the app.
@@ -55,10 +58,30 @@ impl Choice {
     }
 }
 
+/// How the person set key repeat in Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyRepeat {
+    pub delay: Millis,
+    pub interval: Millis,
+}
+
+impl KeyRepeat {
+    /// From `SPI_GETKEYBOARDDELAY` (0 to 3: 250 ms to 1 s) and `SPI_GETKEYBOARDSPEED` (0 to 31:
+    /// 2.5 to 30 keys a second).
+    pub fn from_windows(delay: u32, speed: u32) -> KeyRepeat {
+        let per_ten_seconds = 25 + 275 * Millis::from(speed.min(31)) / 31;
+        KeyRepeat {
+            delay: 250 * (Millis::from(delay.min(3)) + 1),
+            interval: 10_000 / per_ten_seconds,
+        }
+    }
+}
+
 pub trait Env {
     fn random32(&mut self) -> Bytes32;
     fn cursor(&self) -> Point;
     fn desktop(&self) -> Desktop;
+    fn key_repeat(&self) -> KeyRepeat;
     /// Keeps the paired Mac's token hash; false when it could not be written.
     fn store_pairing(&mut self, token_hash: &Bytes32) -> bool;
 }
@@ -200,6 +223,13 @@ struct Pending {
     due: Millis,
 }
 
+/// The key held on the Mac that Windows would repeat if it were its own.
+#[derive(Debug, Clone, Copy)]
+struct Repeat {
+    usage: u8,
+    due: Millis,
+}
+
 #[derive(Debug)]
 enum Away {
     None,
@@ -207,6 +237,7 @@ enum Away {
         home: Edge,
         buttons: u8,
         keys: KeyReport,
+        repeat: Option<Repeat>,
     },
     Remote {
         entered: bool,
@@ -244,6 +275,12 @@ pub struct Pc {
     link: Option<Link>,
     capturing: bool,
     out: Vec<Action>,
+}
+
+/// A keyboard repeats the last key pressed; modifiers and Pause do not repeat.
+fn repeats(usage: u8) -> bool {
+    const PAUSE: u8 = 0x48;
+    usage < 0xE0 && usage != PAUSE
 }
 
 fn opposite(e: Edge) -> Edge {
@@ -328,13 +365,16 @@ impl Pc {
             all.push(l.heard + SILENCE_LIMIT);
             all.extend(l.settle.as_ref().map(|s| s.due));
             all.extend(l.pending.as_ref().map(|p| p.due));
-            if let Away::Remote {
-                entered: false,
-                due,
-                ..
-            } = l.away
-            {
-                all.push(due);
+            match l.away {
+                Away::Remote {
+                    entered: false,
+                    due,
+                    ..
+                } => all.push(due),
+                Away::Active {
+                    repeat: Some(r), ..
+                } => all.push(r.due),
+                _ => {}
             }
         }
         all.into_iter().min()
@@ -412,7 +452,6 @@ impl Pc {
     }
 
     pub fn tick(&mut self, now: Millis, env: &mut impl Env) -> Vec<Action> {
-        let _ = env;
         if self.window.is_some_and(|end| now >= end) {
             self.window = None;
         }
@@ -443,6 +482,24 @@ impl Pc {
         });
         if lost {
             self.lose_link(true);
+        } else if let Some(Link {
+            heard,
+            away: Away::Active {
+                repeat: Some(r), ..
+            },
+            ..
+        }) = &mut self.link
+        {
+            if now >= r.due {
+                // From now, not from when it was due: a late wake must not type a burst.
+                r.due = now + env.key_repeat().interval.max(1);
+                if now < *heard + REPEAT_SILENCE {
+                    self.out.push(Action::Key(KeyChange {
+                        usage: r.usage,
+                        down: true,
+                    }));
+                }
+            }
         } else if let Some(Away::Remote {
             entered: false,
             due,
@@ -796,7 +853,7 @@ impl Pc {
             Sender::Either => self.main_frame(f, now, env),
             Sender::Main => {
                 if self.input_allowed(Main::Mac, now) {
-                    self.mac_input(f, env);
+                    self.mac_input(f, now, env);
                 }
             }
             Sender::Other => {
@@ -1006,7 +1063,7 @@ impl Pc {
 
     // ---- the Mac is the main one ---------------------------------------------------------
 
-    fn mac_input(&mut self, f: Frame, env: &mut impl Env) {
+    fn mac_input(&mut self, f: Frame, now: Millis, env: &mut impl Env) {
         if let Frame::Enter { edge, height } = f {
             if !self.available() {
                 self.send(Frame::Availability(false));
@@ -1021,6 +1078,7 @@ impl Pc {
                     home: edge,
                     buttons: 0,
                     keys: KeyReport::default(),
+                    repeat: None,
                 };
             }
             return;
@@ -1030,6 +1088,7 @@ impl Pc {
             home,
             buttons,
             keys,
+            repeat,
         } = &mut l.away
         else {
             return;
@@ -1055,6 +1114,14 @@ impl Pc {
             }
             Frame::Keys(r) => {
                 for k in diff_keys(keys, &r) {
+                    if k.down {
+                        *repeat = repeats(k.usage).then(|| Repeat {
+                            usage: k.usage,
+                            due: now + env.key_repeat().delay,
+                        });
+                    } else if repeat.is_some_and(|held| held.usage == k.usage) {
+                        *repeat = None;
+                    }
                     self.out.push(Action::Key(k));
                 }
                 if !is_rollover(&r) {

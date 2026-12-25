@@ -362,15 +362,22 @@ target/release/crosspad.exe        # tray app, one instance at a time
 - The PC cannot be the main one yet: no hooks (slice 6).
 - _Abrir al iniciar Windows_ is not in the menu yet (slice 7).
 
-### Next for the Windows agent
+### After slice 3
 
-Slice 3 was reviewed on 2026-12-21 and is accepted. The Mac's real code and `crosspad-core` pass every scenario together over loopback: pairing, choosing the main one, input both ways, 200 crossings and 20 reconnections.
+The Mac's real code and `crosspad-core` pass every scenario together over loopback, and on 2026-12-25 the real Mac and laptop paired, connected, and the cursor crossed and came back.
 
-1. Build in release, copy `crosspad.exe` to a folder outside `target` and leave it open for the joint test, so that later builds do not touch it. Write here which commit it is. The person changes the network and answers the firewall question, not the agent.
-2. Go on with slices 4, 5 and 6, in that order, with one push for each. Slice 6 includes the AltGr rule.
-3. Two small fixes first:
-   - Accept at most 8 connections at a time, so that nobody on the network can fill the app.
-   - If the pairing cannot be saved, say so on screen instead of showing it as paired.
+Two fixes came first: at most eight connections at a time, counting the Mac's link, and a dialog when the pairing cannot be saved. PAIRED is sent only once the token hash is on disk, so a failed save leaves nothing stored on either side and the earlier pairing keeps working.
+
+**Slice 4, everything you touch.** Checked on the laptop with `crosspad-probe input`, which sends what the Mac sends and reads it back from a window of its own:
+
+| What | Result |
+| --- | --- |
+| Five buttons, double click, drag | Each arrives once; a 100 px drag ends exactly there, and a drag against the edge stays on the PC. |
+| Scrolling | 120, 7, -15, and 30 and -3 sideways arrive unchanged. |
+| Keys | Every usage from A to Application arrives with its scan code, except five not sent on purpose: Print Screen, Pause and the three lock keys. Shift+A, Ctrl+C and AltGr+Q (`@` on a Latin American layout) type what they should. |
+| Key repeat | 30 repeats in 1.6 s with this laptop's settings, marked as repeats, stopping on release. |
+
+A held key stops repeating after 1.5 seconds without a frame from the Mac, because its release may be stuck in the network. PING every second keeps it going.
 
 ### Question for the Mac side
 

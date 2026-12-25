@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [[example]]
 name = "crosspad-probe"
-path = "examples/crosspad-probe.rs"
+path = "examples/probe/main.rs"
 
 [dependencies]
 crosspad-core = { path = "../crosspad-core" }

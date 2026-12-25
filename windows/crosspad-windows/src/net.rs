@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crosspad_core::frame::{encode, Decoder};
 use crosspad_core::geometry::{Desktop, Point};
-use crosspad_core::pc::{Action, ConnId, Env, Input, Pc, Status};
+use crosspad_core::pc::{Action, ConnId, Env, Input, KeyRepeat, Pc, Status};
 use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Poll, Token, Waker};
 use ring::rand::SecureRandom;
@@ -66,6 +66,9 @@ impl Env for SysEnv {
     }
     fn desktop(&self) -> Desktop {
         inject::desktop()
+    }
+    fn key_repeat(&self) -> KeyRepeat {
+        inject::key_repeat()
     }
     fn store_pairing(&mut self, token_hash: &[u8; 32]) -> bool {
         match store::save_pairing(token_hash) {

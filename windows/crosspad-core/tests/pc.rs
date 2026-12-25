@@ -4,7 +4,9 @@ use crosspad_core::frame::{Edge, Frame, Hello, KeyReport, Main, Refusal};
 use crosspad_core::geometry::{Desktop, Point, Rect};
 use crosspad_core::keys::{ButtonChange, KeyChange};
 use crosspad_core::pairing::token_hash;
-use crosspad_core::pc::{Action, Choice, ConnId, Env, Input, Pc, Phase, Status, MAX_CONNECTIONS};
+use crosspad_core::pc::{
+    Action, Choice, ConnId, Env, Input, KeyRepeat, Pc, Phase, Status, MAX_CONNECTIONS,
+};
 
 const TOKEN: [u8; 32] = [7; 32];
 const MAC: ConnId = 1;
@@ -27,6 +29,12 @@ impl Env for FakeEnv {
     }
     fn desktop(&self) -> Desktop {
         self.desktop.clone()
+    }
+    fn key_repeat(&self) -> KeyRepeat {
+        KeyRepeat {
+            delay: 500,
+            interval: 40,
+        }
     }
     fn store_pairing(&mut self, token_hash: &[u8; 32]) -> bool {
         if !self.disk_full {
@@ -1102,6 +1110,102 @@ fn the_pc_cannot_leave_while_unavailable_or_without_a_placement() {
         sent(&h.run(Input::PushedOut { height: 0 })).is_empty(),
         "no PLACEMENT yet"
     );
+}
+
+// ---- Key repeat: Windows does not repeat injected keys ---------------------------------------
+
+fn keys(modifiers: u8, held: &[u8]) -> Frame {
+    let mut keys = [0; 6];
+    keys[..held.len()].copy_from_slice(held);
+    Frame::Keys(KeyReport { modifiers, keys })
+}
+
+fn press(usage: u8) -> Vec<Action> {
+    vec![Action::Key(KeyChange { usage, down: true })]
+}
+
+#[test]
+fn a_held_key_repeats_after_the_delay_until_it_is_released() {
+    let mut h = H::active();
+    h.mac(keys(0, &[0x04]));
+    assert_eq!(h.pc.next_deadline(), Some(h.now + 500));
+    assert!(h.after(499).is_empty());
+    assert_eq!(h.after(1), press(0x04));
+    assert!(h.after(39).is_empty());
+    assert_eq!(h.after(1), press(0x04));
+    h.mac(keys(0, &[]));
+    assert!(h.after(1_000).is_empty());
+}
+
+#[test]
+fn a_late_wake_repeats_once_instead_of_catching_up() {
+    let mut h = H::active();
+    h.mac(keys(0, &[0x04]));
+    assert_eq!(h.after(900), press(0x04));
+    assert!(h.after(39).is_empty());
+}
+
+#[test]
+fn the_last_key_pressed_is_the_one_that_repeats() {
+    let mut h = H::active();
+    h.mac(keys(0, &[0x04]));
+    h.after(500);
+    h.mac(keys(0, &[0x04, 0x05]));
+    assert!(h.after(499).is_empty(), "a new key starts its own delay");
+    assert_eq!(h.after(1), press(0x05));
+    // Letting go of the older one changes nothing; letting go of the last one stops it.
+    h.mac(keys(0, &[0x05]));
+    assert_eq!(h.after(40), press(0x05));
+    h.mac(keys(0, &[0x05, 0x04]));
+    h.mac(keys(0, &[0x05]));
+    assert!(h.after(1_000).is_empty());
+}
+
+#[test]
+fn modifiers_and_pause_do_not_repeat_and_a_modifier_stops_the_repeat() {
+    for frame in [keys(0b10, &[]), keys(0, &[0x48])] {
+        let mut h = H::active();
+        h.mac(frame);
+        assert!(h.after(1_000).is_empty());
+    }
+    let mut h = H::active();
+    h.mac(keys(0, &[0x04]));
+    h.mac(keys(0b10, &[0x04]));
+    assert!(h.after(1_000).is_empty());
+}
+
+#[test]
+fn a_key_does_not_repeat_while_the_mac_is_silent() {
+    // The release may be stuck in the network; Backspace must not erase for three seconds.
+    let mut h = H::active();
+    h.mac(keys(0, &[0x2A]));
+    let mut pressed = 0;
+    for _ in 0..29 {
+        pressed += h.after(100).len();
+    }
+    assert_eq!(pressed, 10, "from 500 ms until 1500 ms of silence");
+    h.mac(Frame::Ping);
+    assert_eq!(h.after(40), press(0x2A), "it goes on when the Mac is back");
+}
+
+#[test]
+fn leaving_active_stops_the_repeat() {
+    let mut h = H::active();
+    h.mac(keys(0, &[0x04]));
+    h.mac(Frame::Leave);
+    assert!(h.after(1_000).is_empty());
+}
+
+#[test]
+fn windows_repeat_settings_become_milliseconds() {
+    let t = |delay, speed| {
+        let r = KeyRepeat::from_windows(delay, speed);
+        (r.delay, r.interval)
+    };
+    assert_eq!(t(0, 31), (250, 33));
+    assert_eq!(t(1, 31), (500, 33));
+    assert_eq!(t(3, 0), (1_000, 400));
+    assert_eq!(t(99, 99), (1_000, 33), "out of range values are clamped");
 }
 
 // ---- Pairing -------------------------------------------------------------------------------

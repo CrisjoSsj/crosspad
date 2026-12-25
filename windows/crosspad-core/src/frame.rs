@@ -3,7 +3,11 @@
 //! Bytes arrive from the network, so decoding never panics: anything the protocol does not
 //! define is an error, and the caller ends the connection at the first one.
 
-pub const VERSION: u16 = 1;
+/// The Mac's HELLO.
+pub const HELLO_VERSION: u16 = 1;
+/// The PC's WELCOME. From 2 on it understands TEXT.
+pub const WELCOME_VERSION: u16 = 2;
+const MAX_TEXT: usize = 256;
 pub const MAX_PAYLOAD: usize = 4096;
 const HEADER: usize = 3;
 
@@ -43,7 +47,10 @@ pub struct KeyReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
     // Mac to PC.
-    Hello { version: u16, mode: Hello },
+    Hello {
+        version: u16,
+        mode: Hello,
+    },
     PairNonce([u8; 32]),
     MacPairConfirm,
     PairToken([u8; 32]),
@@ -55,24 +62,50 @@ pub enum Frame {
     PairReveal([u8; 32]),
     PcPairConfirm,
     Paired,
-    Welcome { version: u16, available: bool },
+    Welcome {
+        version: u16,
+        available: bool,
+    },
     Pong,
     PcGoodbye,
     // Input, from the main computer.
-    Enter { edge: Edge, height: u16 },
+    Enter {
+        edge: Edge,
+        height: u16,
+    },
     Leave,
-    Move { dx: i16, dy: i16 },
+    Move {
+        dx: i16,
+        dy: i16,
+    },
     Buttons(u8),
-    Scroll { vertical: i16, horizontal: i16 },
+    Scroll {
+        vertical: i16,
+        horizontal: i16,
+    },
     Keys(KeyReport),
+    /// Characters, for the ones that sit on another key of the PC's keyboard. Only from the Mac.
+    Text(String),
     // Answers, from the other computer.
-    Entered { width: u16 },
-    Return { height: u16 },
+    Entered {
+        width: u16,
+    },
+    Return {
+        height: u16,
+    },
     Availability(bool),
     // Choosing the main computer, both ways.
-    Main { change: u32, main: Main },
-    MainOk { change: u32 },
-    MainRefused { change: u32, reason: Refusal },
+    Main {
+        change: u32,
+        main: Main,
+    },
+    MainOk {
+        change: u32,
+    },
+    MainRefused {
+        change: u32,
+        reason: Refusal,
+    },
 }
 
 /// Who may send a frame; the session refuses frames from the wrong side.
@@ -110,6 +143,7 @@ impl Frame {
             Frame::Buttons(_) => 0x13,
             Frame::Scroll { .. } => 0x14,
             Frame::Keys(_) => 0x15,
+            Frame::Text(_) => 0x16,
             Frame::Entered { .. } => 0x81,
             Frame::Return { .. } => 0x82,
             Frame::Availability(_) => 0x83,
@@ -123,7 +157,7 @@ impl Frame {
         match self.kind() {
             0x01..=0x04 | 0x20 | 0x21 | 0x33 => Sender::Mac,
             0x71..=0x74 | 0x80 | 0x84 | 0x85 => Sender::Pc,
-            0x10..=0x15 => Sender::Main,
+            0x10..=0x16 => Sender::Main,
             0x81..=0x83 => Sender::Other,
             _ => Sender::Either,
         }
@@ -188,6 +222,7 @@ pub fn encode(frame: &Frame) -> Vec<u8> {
             p.push(0);
             p.extend_from_slice(&r.keys);
         }
+        Frame::Text(t) => p.extend_from_slice(t.as_bytes()),
         Frame::Entered { width } => p.extend_from_slice(&width.to_be_bytes()),
         Frame::Return { height } => p.extend_from_slice(&height.to_be_bytes()),
         Frame::Availability(a) => p.push(u8::from(*a)),
@@ -208,18 +243,20 @@ pub fn encode(frame: &Frame) -> Vec<u8> {
     out
 }
 
-/// Payload lengths each type allows. HELLO has two: pair, or authenticate with a token.
-fn lengths(kind: u8) -> Option<&'static [usize]> {
+/// Whether a payload of `len` bytes fits this type; `None` when the type does not exist. HELLO
+/// has two lengths: pair, or authenticate with a token.
+fn fits(kind: u8, len: usize) -> Option<bool> {
     Some(match kind {
-        0x01 => &[3, 35],
-        0x02 | 0x04 | 0x71 | 0x72 => &[32],
-        0x03 | 0x20 | 0x21 | 0x73 | 0x74 | 0x84 | 0x85 | 0x11 => &[0],
-        0x33 | 0x13 | 0x83 => &[1],
-        0x80 | 0x10 => &[3],
-        0x12 | 0x14 | 0x31 => &[4],
-        0x15 => &[8],
-        0x81 | 0x82 => &[2],
-        0x30 | 0x32 => &[5],
+        0x01 => len == 3 || len == 35,
+        0x02 | 0x04 | 0x71 | 0x72 => len == 32,
+        0x03 | 0x20 | 0x21 | 0x73 | 0x74 | 0x84 | 0x85 | 0x11 => len == 0,
+        0x33 | 0x13 | 0x83 => len == 1,
+        0x80 | 0x10 => len == 3,
+        0x12 | 0x14 | 0x31 => len == 4,
+        0x15 => len == 8,
+        0x16 => (1..=MAX_TEXT).contains(&len),
+        0x81 | 0x82 => len == 2,
+        0x30 | 0x32 => len == 5,
         _ => return None,
     })
 }
@@ -262,8 +299,7 @@ impl Decoder {
         if len > MAX_PAYLOAD {
             return Err(FrameError::TooLong);
         }
-        let allowed = lengths(kind).ok_or(FrameError::UnknownType(kind))?;
-        if !allowed.contains(&len) {
+        if !fits(kind, len).ok_or(FrameError::UnknownType(kind))? {
             return Err(FrameError::WrongLength(kind));
         }
         if self.buf.len() < HEADER + len {
@@ -309,7 +345,7 @@ fn flag(kind: u8, v: u8) -> Result<bool, FrameError> {
     }
 }
 
-/// `p` already has one of the lengths `lengths(kind)` allows.
+/// `p` already has a length that `fits` this type.
 fn parse(kind: u8, p: &[u8]) -> Result<Frame, FrameError> {
     Ok(match kind {
         0x01 => {
@@ -360,6 +396,11 @@ fn parse(kind: u8, p: &[u8]) -> Result<Frame, FrameError> {
                 keys,
             })
         }
+        0x16 => match std::str::from_utf8(p) {
+            // `is_control` is exactly U+0000 to U+001F and U+007F to U+009F.
+            Ok(t) if !t.chars().any(char::is_control) => Frame::Text(t.into()),
+            _ => return Err(FrameError::BadValue(kind)),
+        },
         0x81 => Frame::Entered {
             width: u16_at(p, 0),
         },

@@ -190,7 +190,7 @@ fn a_valid_token_is_welcomed_and_both_start_settling() {
         sent(&a),
         vec![
             Frame::Welcome {
-                version: 1,
+                version: 2,
                 available: true
             },
             Frame::Main {
@@ -274,7 +274,7 @@ fn a_newer_authenticated_connection_replaces_the_old_one() {
     assert!(a.contains(&Action::Send(
         2,
         Frame::Welcome {
-            version: 1,
+            version: 2,
             available: true
         }
     )));
@@ -887,7 +887,7 @@ fn the_mac_closing_releases_everything() {
 fn frames_from_the_wrong_side_end_the_connection() {
     let mut h = H::settled();
     assert!(closed(&h.mac(Frame::Welcome {
-        version: 1,
+        version: 2,
         available: true
     })));
     let mut h = H::settled();
@@ -1239,6 +1239,115 @@ fn windows_repeat_settings_become_milliseconds() {
     assert_eq!(t(99, 99), (1_000, 33), "out of range values are clamped");
 }
 
+// ---- Text: characters that sit elsewhere on the PC's keyboard ----------------------------------
+
+const ALT: u8 = 0b100;
+const SHIFT: u8 = 0b10;
+
+fn text(s: &str) -> Frame {
+    Frame::Text(s.into())
+}
+
+fn key(usage: u8, down: bool) -> Action {
+    Action::Key(KeyChange { usage, down })
+}
+
+#[test]
+fn text_is_typed_as_it_comes_and_only_while_the_cursor_is_here() {
+    let mut h = H::active();
+    assert_eq!(h.mac(text("(")), vec![Action::Text("(".into())]);
+    assert_eq!(h.mac(text("👍")), vec![Action::Text("👍".into())]);
+    let mut h = H::settled();
+    assert!(h.mac(text("(")).is_empty());
+    assert!(h.pc.is_settled(), "ignored, like KEYS");
+}
+
+#[test]
+fn text_from_the_mac_when_it_is_not_the_main_one_ends_the_connection() {
+    let mut h = H::pc_main();
+    h.after(2_900);
+    h.mac(Frame::Ping);
+    h.now += 200;
+    assert!(closed(&h.mac(text("("))));
+}
+
+#[test]
+fn shift_may_stay_down_while_text_is_typed() {
+    let mut h = H::active();
+    h.mac(keys(SHIFT, &[]));
+    assert_eq!(h.mac(text("(")), vec![Action::Text("(".into())]);
+    assert_eq!(h.mac(keys(0, &[])), vec![key(0xE1, false)]);
+}
+
+#[test]
+fn alt_goes_up_before_the_text_without_opening_the_menu_bar() {
+    let mut h = H::active();
+    h.mac(keys(ALT, &[]));
+    assert_eq!(
+        h.mac(text("é")),
+        vec![
+            Action::MaskModifiers,
+            key(0xE2, false),
+            Action::Text("é".into())
+        ]
+    );
+    // Still held on the Mac: pressing it again would open the menu bar when it goes up.
+    assert!(h.mac(keys(ALT, &[])).is_empty());
+    assert_eq!(h.mac(text("ü")), vec![Action::Text("ü".into())]);
+    assert!(h.mac(keys(0, &[])).is_empty());
+    // And the next Alt is an ordinary one.
+    assert_eq!(h.mac(keys(ALT, &[])), vec![key(0xE2, true)]);
+}
+
+#[test]
+fn a_shortcut_after_text_presses_the_held_modifier_again() {
+    let mut h = H::active();
+    h.mac(keys(ALT, &[]));
+    h.mac(text("é"));
+    assert_eq!(
+        h.mac(keys(ALT, &[0x2B])),
+        vec![key(0xE2, true), key(0x2B, true)]
+    );
+    assert_eq!(
+        h.mac(keys(0, &[])),
+        vec![key(0x2B, false), key(0xE2, false)]
+    );
+}
+
+#[test]
+fn a_click_or_scroll_after_text_has_the_held_modifier_again() {
+    for frame in [
+        Frame::Buttons(1),
+        Frame::Scroll {
+            vertical: 120,
+            horizontal: 0,
+        },
+    ] {
+        let mut h = H::active();
+        h.mac(keys(1, &[])); // Ctrl
+        h.mac(text("ñ"));
+        assert_eq!(h.mac(frame)[0], key(0xE0, true));
+        assert_eq!(h.mac(keys(0, &[])), vec![key(0xE0, false)]);
+    }
+}
+
+#[test]
+fn text_stops_the_repeat_of_the_last_key() {
+    let mut h = H::active();
+    h.mac(keys(0, &[0x04]));
+    h.mac(text("ñ"));
+    assert!(h.after(1_000).is_empty(), "the Mac repeats text itself");
+}
+
+#[test]
+fn nothing_stays_pressed_when_the_cursor_leaves_after_text() {
+    let mut h = H::active();
+    h.mac(keys(ALT | SHIFT, &[]));
+    h.mac(text("É"));
+    let a = h.mac(Frame::Leave);
+    assert_eq!(a, vec![key(0xE1, false)], "Alt is already up");
+}
+
 // ---- Pairing -------------------------------------------------------------------------------
 
 fn hex(b: &[u8]) -> String {
@@ -1296,7 +1405,7 @@ fn pairing_end_to_end_with_the_shared_vectors() {
         mode: Hello::Authenticate(TOKEN),
     });
     assert!(sent(&a).contains(&Frame::Welcome {
-        version: 1,
+        version: 2,
         available: true
     }));
 }
@@ -1371,7 +1480,7 @@ fn a_pairing_that_cannot_be_saved_is_not_paired_and_says_so() {
     // The Mac paired before still gets in.
     let a = h.authenticated();
     assert!(sent(&a).contains(&Frame::Welcome {
-        version: 1,
+        version: 2,
         available: true
     }));
 }

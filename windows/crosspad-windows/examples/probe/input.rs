@@ -69,8 +69,10 @@ fn type_keys(link: &mut Link, target: &Target, frames: &[Frame]) -> Result<Vec<S
     Ok(target.take(SETTLE))
 }
 
+/// The text typed. Windows delivers an emoji as two UTF-16 units.
 fn chars(seen: &[Seen]) -> String {
-    seen.iter()
+    let units: Vec<u16> = seen
+        .iter()
         .filter_map(|s| {
             if let Seen::Char(c) = s {
                 Some(*c)
@@ -78,7 +80,8 @@ fn chars(seen: &[Seen]) -> String {
                 None
             }
         })
-        .collect()
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 pub fn run(addr: &str) -> Result<()> {
@@ -303,6 +306,82 @@ pub fn run(addr: &str) -> Result<()> {
     link.expect("RETURN", Duration::from_secs(1), |f| {
         matches!(f, Frame::Return { .. }).then_some(())
     })?;
+    link.send(Frame::MacGoodbye)?;
+    c.result()
+}
+
+/// TEXT on the real desktop: symbols, accents and emoji, with modifiers held.
+pub fn text(addr: &str) -> Result<()> {
+    let mut c = Checks::new();
+    let mut link = connect_as_main_mac(addr)?;
+    link.send(Frame::Enter {
+        edge: Edge::Left,
+        height: 0x8000,
+    })?;
+    link.expect("ENTERED", Duration::from_millis(1500), |f| {
+        matches!(f, Frame::Entered { .. }).then_some(())
+    })?;
+    let target = Target::open(cursor().1)?;
+    link.send(Frame::Move { dx: 100, dy: 0 })?;
+    link.send(Frame::Buttons(1))?;
+    link.send(Frame::Buttons(0))?;
+    std::thread::sleep(SETTLE);
+    target.take(SETTLE);
+    let say = |s: &str| Frame::Text(s.into());
+    let none = report(0, &[]);
+    let alt = report(0b100, &[]);
+    for (name, frames, want) in [
+        (
+            "symbols of another layout",
+            vec![say("()[]{}@#\\|~€ñ¿")],
+            "()[]{}@#\\|~€ñ¿",
+        ),
+        (
+            "( with Shift down",
+            vec![report(0b10, &[]), say("("), none.clone()],
+            "(",
+        ),
+        (
+            "é with Alt down, twice",
+            vec![alt.clone(), say("é"), alt.clone(), say("é"), none.clone()],
+            "éé",
+        ),
+        (
+            "ñ with Ctrl down",
+            vec![report(1, &[]), say("ñ"), none.clone()],
+            "ñ",
+        ),
+        (
+            "ñ with the Windows key down",
+            vec![report(0b1000, &[]), say("ñ"), none.clone()],
+            "ñ",
+        ),
+        ("an emoji of two units", vec![say("👍")], "👍"),
+        (
+            "a letter after text",
+            vec![say("¡"), report(0, &[0x04]), none.clone()],
+            "¡a",
+        ),
+    ] {
+        let seen = type_keys(&mut link, &target, &frames)?;
+        c.check(name, chars(&seen) == want, chars(&seen));
+        c.check(
+            "  and the menu stays closed",
+            !target.menu_opened(),
+            String::new(),
+        );
+        c.check(
+            "  and nothing stays pressed",
+            held_now().is_empty(),
+            format!("{:?}", held_now()),
+        );
+    }
+    let seen = type_keys(&mut link, &target, &[alt, none])?;
+    let _ = seen;
+    println!(
+        "  info a lone Alt opens the menu here: {}",
+        target.menu_opened()
+    );
     link.send(Frame::MacGoodbye)?;
     c.result()
 }

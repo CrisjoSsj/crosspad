@@ -60,6 +60,9 @@ fn vectors() -> Vec<(Frame, &'static str)> {
             "3200050000000701",
         ),
         (Frame::Placement(Edge::Left), "33000101"),
+        (Frame::Text("(".into()), "16000128"),
+        (Frame::Text("ñ".into()), "160002c3b1"),
+        (Frame::Text("€".into()), "160003e282ac"),
     ]
 }
 
@@ -100,7 +103,7 @@ fn every_frame_survives_a_round_trip() {
         Frame::PcPairConfirm,
         Frame::Paired,
         Frame::Welcome {
-            version: 1,
+            version: 2,
             available: true,
         },
         Frame::Pong,
@@ -201,6 +204,57 @@ fn rejects_field_values_the_protocol_does_not_define() {
         assert!(
             matches!(decode_one(&hex(bad)), Err(FrameError::BadValue(_))),
             "{bad} should be refused"
+        );
+    }
+}
+
+fn text_frame(payload: &[u8]) -> Vec<u8> {
+    let mut b = vec![0x16];
+    b.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    b.extend_from_slice(payload);
+    b
+}
+
+#[test]
+fn text_has_from_1_to_256_bytes() {
+    assert_eq!(
+        decode_one(&text_frame(b"")),
+        Err(FrameError::WrongLength(0x16))
+    );
+    let longest = "a".repeat(256);
+    assert_eq!(
+        decode_one(&text_frame(longest.as_bytes())),
+        Ok(Some(Frame::Text(longest)))
+    );
+    assert_eq!(
+        decode_one(&text_frame(&[b'a'; 257])),
+        Err(FrameError::WrongLength(0x16))
+    );
+}
+
+#[test]
+fn text_must_be_utf8_without_control_characters() {
+    for bad in [
+        &b"\xff"[..],
+        b"\xc3",         // half of a letter
+        b"\xed\xa0\x80", // a surrogate
+        b"a\0",
+        b"\x1b",
+        b"\r",
+        b"\x7f",
+        "\u{80}".as_bytes(),
+        "a\u{9f}".as_bytes(),
+    ] {
+        assert_eq!(
+            decode_one(&text_frame(bad)),
+            Err(FrameError::BadValue(0x16)),
+            "{bad:02x?}"
+        );
+    }
+    for good in [" ", "~", "\u{a0}", "é", "👍🏽"] {
+        assert_eq!(
+            decode_one(&text_frame(good.as_bytes())),
+            Ok(Some(Frame::Text(good.into())))
         );
     }
 }

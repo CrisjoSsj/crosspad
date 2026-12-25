@@ -4,6 +4,7 @@
 //! crosspad-probe pair   [--yes] [host:port]   pair like the Mac; --yes confirms the code here
 //! crosspad-probe square [host:port]           enter, draw a square with the cursor, push back
 //! crosspad-probe input  [host:port]           click, drag, scroll and type into its own window
+//! crosspad-probe text   [host:port]           type symbols, accents and emoji with TEXT
 //! crosspad-probe hold [--freeze] [host:port]  hold a button and a key until the link ends;
 //!                                            --freeze stops answering, like a hung Mac
 //! crosspad-probe away [--freeze] [host:port]  the laptop is the main one; the probe is the Mac
@@ -409,9 +410,10 @@ fn main() {
         Some("pair") => pair(addr, auto),
         Some("square") => square(addr),
         Some("input") => input::run(addr),
+        Some("text") => input::text(addr),
         Some("away") => away::run(addr, freeze),
         Some("hold") => input::hold(addr, freeze),
-        _ => Err("usage: crosspad-probe pair [--yes] | square | input | hold [--freeze] | away [--freeze], then [host:port]".into()),
+        _ => Err("usage: crosspad-probe pair [--yes] | square | input | text | hold [--freeze] | away [--freeze], then [host:port]".into()),
     };
     if let Err(e) = result {
         eprintln!("crosspad-probe: {e}");

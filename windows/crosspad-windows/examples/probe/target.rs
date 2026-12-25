@@ -1,6 +1,7 @@
 //! A small window of the probe's own that writes down the input it receives, so clicks and keys
 //! under test never land in somebody's program.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -10,11 +11,11 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW,
-    RegisterClassW, SetForegroundWindow, ShowWindow, TranslateMessage, CS_DBLCLKS, MSG,
+    RegisterClassW, SetForegroundWindow, ShowWindow, TranslateMessage, CS_DBLCLKS, MSG, SC_KEYMENU,
     SW_SHOWNOACTIVATE, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
+    WM_XBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,9 +41,11 @@ pub enum Seen {
         down: bool,
         repeat: bool,
     },
-    Char(char),
+    /// One UTF-16 unit of what was typed.
+    Char(u16),
 }
 
+static MENU: AtomicBool = AtomicBool::new(false);
 static TX: OnceLock<Sender<Seen>> = OnceLock::new();
 
 pub struct Target {
@@ -80,12 +83,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             down: matches!(m, WM_KEYDOWN | WM_SYSKEYDOWN),
             repeat: l.0 & (1 << 30) != 0,
         }),
-        WM_CHAR => char::from_u32(w.0 as u32).map(Seen::Char),
+        WM_CHAR => Some(Seen::Char(w.0 as u16)),
+        // What a lone Alt becomes: open the window's menu. This window has none, so note it.
+        WM_SYSCOMMAND if w.0 & 0xFFF0 == SC_KEYMENU as usize => {
+            MENU.store(true, Ordering::SeqCst);
+            return LRESULT(0);
+        }
         // SAFETY: default handling for everything the test does not look at.
         _ => return unsafe { DefWindowProcW(h, m, w, l) },
     };
     if let (Some(s), Some(tx)) = (seen, TX.get()) {
         let _ = tx.send(s);
+    }
+    // Windows decides about a lone Alt here.
+    if matches!(m, WM_KEYUP | WM_SYSKEYUP | WM_KEYDOWN | WM_SYSKEYDOWN) {
+        // SAFETY: default handling.
+        return unsafe { DefWindowProcW(h, m, w, l) };
     }
     LRESULT(0)
 }
@@ -141,6 +154,11 @@ impl Target {
     pub fn has_focus(&self) -> bool {
         // SAFETY: no preconditions.
         unsafe { GetForegroundWindow() }.0 as isize == self.hwnd
+    }
+
+    /// Whether a lone Alt asked for the menu bar since the last call.
+    pub fn menu_opened(&self) -> bool {
+        MENU.swap(false, Ordering::SeqCst)
     }
 
     /// What arrived within `wait`.

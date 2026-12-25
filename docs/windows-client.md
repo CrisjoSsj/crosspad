@@ -85,7 +85,7 @@ Only from the PC to the Mac:
 | `0x72` | PAIR_REVEAL  | 32 bytes                                       |
 | `0x73` | PAIR_CONFIRM | empty: the person confirmed the code on the PC |
 | `0x74` | PAIRED       | empty: the token is stored                     |
-| `0x80` | WELCOME      | version `u16`, availability `u8`               |
+| `0x80` | WELCOME      | version `u16` = 2, availability `u8` |
 | `0x84` | PONG         | empty                                          |
 | `0x85` | GOODBYE      | empty                                          |
 
@@ -99,6 +99,7 @@ Input, only from the main one to the other:
 | `0x13` | BUTTONS | `u8`, all buttons held now: 1 left, 2 right, 4 middle, 8 back, 16 forward                                                          |
 | `0x14` | SCROLL  | vertical `i16`, horizontal `i16`, in 1/120 of a wheel notch; positive = up and right                                               |
 | `0x15` | KEYS    | 8-byte HID boot keyboard report, all keys held now: modifiers, 0, six usages                                                       |
+| `0x16` | TEXT    | valid UTF-8, 1 to 256 bytes, without control characters (U+0000 to U+001F, U+007F to U+009F). Only from the Mac, see "Text" below  |
 
 Answers, only from the other to the main one:
 
@@ -119,6 +120,17 @@ Choosing the main one, in both directions:
 A frame sent by the wrong side for the current job ends the connection. The only exception is input already on its way when the main one changes, which is ignored until MAIN_OK.
 
 BUTTONS and KEYS carry the whole state instead of changes. The receiver compares each one with the last to find what was pressed and released, so nothing can stay out of step.
+
+### Text
+
+KEYS carries positions, so a symbol or an accent depends on each computer's keyboard layout: Shift+9 is `(` on a US keyboard and `)` on a Latin American one. TEXT carries the character instead.
+
+- A PC that answers WELCOME with version 2 understands TEXT. HELLO stays at version 1. The Mac accepts versions 1 and 2, and sends TEXT only after a 2.
+- The Mac sends as KEYS the plain letters, digits and space whose key gives the same character, everything with Ctrl or Command, and the special keys. Symbols, accents and letters typed with Caps Lock go as TEXT.
+- The Mac repeats text itself: each repetition is another TEXT. TEXT also stops the PC's repeat of the last key.
+- Outside `active` it is ignored, like KEYS. A bad length, invalid UTF-8 or a control character ends the connection.
+- The PC types each UTF-16 unit with `KEYEVENTF_UNICODE`, down and up. If Alt, Ctrl or the Windows key is down, it releases them first, after tapping an unassigned key (`0xE8`) so that a lone Alt does not open the menu bar. Shift can stay down.
+- Those modifiers stay up while the Mac still holds them, and go down again only for a new key, a click or the wheel. Pressing them for nothing would open the menu when they go up.
 
 ### Changing the main one
 
@@ -169,6 +181,9 @@ Use these in `crosspad-core`; the Mac tests use the same ones.
 | MAIN_OK, change 7                  | `31000400000007`         |
 | MAIN_REFUSED, change 7, permission | `3200050000000701`       |
 | PLACEMENT, the Mac on the left     | `33000101`               |
+| TEXT "("                           | `16000128`               |
+| TEXT "ñ"                           | `160002c3b1`             |
+| TEXT "€"                           | `160003e282ac`           |
 
 Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 × `0x33`:
 
@@ -232,7 +247,7 @@ Pairing, with fingerprint = 32 × `0x11`, macNonce = 32 × `0x22`, pcNonce = 32 
 
 ## Security rules
 
-- Never log keys, codes, tokens or keys to the certificate. Log states and errors only.
+- Never log keys, typed text, codes, tokens or keys to the certificate. Log states and errors only.
 - Nothing is accepted without TLS and, outside pairing, a valid token.
 - Input is accepted only from the main one, and only after consent on the computer that receives it. A paired PC cannot make itself the main one of a Mac that has not allowed it.
 - The repository is public. No real names, email addresses, serial numbers, network addresses, computer names or home paths in code, tests, screenshots, this file or commits. Use made-up values (`192.0.2.10`, `0123456789ab`). Before each push, search the new commits for them as a separate step that stops the push.
@@ -404,6 +419,8 @@ A held key stops repeating after 1.5 seconds without a frame from the Mac, becau
 - While the network is slower than the mouse, moves are added up, so the cursor jumps instead of lagging behind.
 
 **Not checked:** the real touchpad, above all whether Windows gives its two-finger scrolling to the hooks, a second monitor, and an administrator window appearing with the cursor on the Mac.
+
+**TEXT.** Checked with `crosspad-probe text` in a window of its own: symbols of another layout, `(` with Shift down, `é` twice with Alt down, `ñ` with Ctrl and with the Windows key down, an emoji of two units, and a letter after text. The menu stayed closed and nothing stayed pressed; in the same window a lone Alt does open it, so the check can fail. The log holds none of it.
 
 ### Long push back
 

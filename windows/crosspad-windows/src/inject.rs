@@ -12,11 +12,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_PAUSE,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_PAUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SystemParametersInfoW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
@@ -99,6 +99,21 @@ fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     }
 }
 
+fn keyboard(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: OURS,
+            },
+        },
+    }
+}
+
 fn send(inputs: &[INPUT]) -> bool {
     // SAFETY: `inputs` is a valid slice of initialised INPUT structures.
     let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
@@ -165,27 +180,17 @@ impl Injector {
         } else {
             KEYEVENTF_KEYUP
         };
-        let ki = match scan_from_hid(k.usage) {
-            Some(Stroke::Scan { code, extended }) => KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0),
-                wScan: u16::from(code),
-                dwFlags: KEYEVENTF_SCANCODE
-                    | up
-                    | if extended {
-                        KEYEVENTF_EXTENDEDKEY
-                    } else {
-                        KEYBD_EVENT_FLAGS(0)
-                    },
-                time: 0,
-                dwExtraInfo: OURS,
-            },
-            Some(Stroke::Pause) => KEYBDINPUT {
-                wVk: VK_PAUSE,
-                wScan: 0,
-                dwFlags: up,
-                time: 0,
-                dwExtraInfo: OURS,
-            },
+        let input = match scan_from_hid(k.usage) {
+            Some(Stroke::Scan { code, extended }) => {
+                let extended = if extended {
+                    KEYEVENTF_EXTENDEDKEY
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                };
+                let flags = KEYEVENTF_SCANCODE | extended | up;
+                keyboard(VIRTUAL_KEY(0), u16::from(code), flags)
+            }
+            Some(Stroke::Pause) => keyboard(VK_PAUSE, 0, up),
             None => return false,
         };
         if k.down {
@@ -195,10 +200,30 @@ impl Injector {
         } else {
             self.keys.retain(|&u| u != k.usage);
         }
-        send(&[INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 { ki },
-        }])
+        send(&[input])
+    }
+
+    /// Characters whatever the keyboard layout is. Each UTF-16 unit goes down and up, so an emoji
+    /// is two presses and nothing stays held.
+    pub fn text(&mut self, text: &str) -> bool {
+        let inputs: Vec<INPUT> = text
+            .encode_utf16()
+            .flat_map(|unit| {
+                [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP]
+                    .map(|up| keyboard(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | up))
+            })
+            .collect();
+        send(&inputs)
+    }
+
+    /// Between Alt down and Alt up, so that Windows does not take it for a lone Alt.
+    pub fn mask_modifiers(&mut self) -> bool {
+        /// No keyboard has it and no program uses it.
+        const UNASSIGNED: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+        send(&[
+            keyboard(UNASSIGNED, 0, KEYBD_EVENT_FLAGS(0)),
+            keyboard(UNASSIGNED, 0, KEYEVENTF_KEYUP),
+        ])
     }
 
     /// Values are in 1/120 of a notch; smaller ones scroll smoothly.

@@ -548,6 +548,12 @@ impl Net {
                 Action::Key(k) => {
                     self.inject.key(k);
                 }
+                Action::Text(t) => {
+                    self.inject.text(&t);
+                }
+                Action::MaskModifiers => {
+                    self.inject.mask_modifiers();
+                }
                 Action::Scroll {
                     vertical,
                     horizontal,

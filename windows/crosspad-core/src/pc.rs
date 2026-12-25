@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::frame::{Edge, Frame, Hello, KeyReport, Main, Refusal, Sender, VERSION};
+use crate::frame::{
+    Edge, Frame, Hello, KeyReport, Main, Refusal, Sender, HELLO_VERSION, WELCOME_VERSION,
+};
 use crate::geometry::{Desktop, Point};
 use crate::keys::{
     diff_buttons, diff_keys, is_rollover, mac_shortcuts, ButtonChange, KeyChange, BUTTON_MASK,
@@ -132,6 +134,11 @@ pub enum Action {
     MoveCursor(Point),
     Button(ButtonChange),
     Key(KeyChange),
+    /// Types these characters whatever the keyboard layout is.
+    Text(String),
+    /// Taps a key that does nothing, so that releasing Alt or the Windows key after it does not
+    /// open the menu bar or the Start menu.
+    MaskModifiers,
     Scroll {
         vertical: i16,
         horizontal: i16,
@@ -236,8 +243,11 @@ enum Away {
     Active {
         home: Edge,
         buttons: u8,
+        /// What Windows has down, which is the Mac's report without `lifted`.
         keys: KeyReport,
         repeat: Option<Repeat>,
+        /// Modifiers held on the Mac but released here so that text could be typed.
+        lifted: u8,
     },
     Remote {
         entered: bool,
@@ -281,6 +291,23 @@ pub struct Pc {
 fn repeats(usage: u8) -> bool {
     const PAUSE: u8 = 0x48;
     usage < 0xE0 && usage != PAUSE
+}
+
+/// Ctrl, Alt and the Windows key, both sides: with them down a character becomes a shortcut.
+const NOT_WITH_TEXT: u8 = 0b1101_1101;
+/// Alt and the Windows key open a menu when they go up without another key in between.
+const OPENS_A_MENU: u8 = 0b1100_1100;
+
+/// Presses again what was released for text, because it changes what a click or the wheel does.
+fn press_lifted(keys: &mut KeyReport, lifted: &mut u8) -> Vec<Action> {
+    let down = KeyReport {
+        modifiers: keys.modifiers | std::mem::take(lifted),
+        ..*keys
+    };
+    let out = diff_keys(keys, &down).into_iter().map(Action::Key);
+    let out = out.collect();
+    *keys = down;
+    out
 }
 
 fn opposite(e: Edge) -> Edge {
@@ -700,7 +727,7 @@ impl Pc {
 
     fn hello(&mut self, id: ConnId, f: Frame, now: Millis, env: &mut impl Env) {
         let Frame::Hello {
-            version: VERSION,
+            version: HELLO_VERSION,
             mode,
         } = f
         else {
@@ -766,7 +793,7 @@ impl Pc {
         });
         let available = self.available();
         self.send(Frame::Welcome {
-            version: VERSION,
+            version: WELCOME_VERSION,
             available,
         });
         self.send(Frame::Main {
@@ -1094,6 +1121,7 @@ impl Pc {
                     buttons: 0,
                     keys: KeyReport::default(),
                     repeat: None,
+                    lifted: 0,
                 };
             }
             return;
@@ -1104,6 +1132,7 @@ impl Pc {
             buttons,
             keys,
             repeat,
+            lifted,
         } = &mut l.away
         else {
             return;
@@ -1122,12 +1151,26 @@ impl Pc {
             }
             Frame::Buttons(b) => {
                 let b = b & BUTTON_MASK;
+                if b & !*buttons != 0 {
+                    self.out.extend(press_lifted(keys, lifted));
+                }
                 for c in diff_buttons(*buttons, b) {
                     self.out.push(Action::Button(c));
                 }
                 *buttons = b;
             }
+            Frame::Keys(r) if is_rollover(&r) => {}
             Frame::Keys(r) => {
+                // A lifted modifier comes back only for a shortcut. Pressing it for nothing would
+                // open the menu bar when it goes up.
+                *lifted &= r.modifiers;
+                if r.keys.iter().any(|k| *k != 0 && !keys.keys.contains(k)) {
+                    *lifted = 0;
+                }
+                let r = KeyReport {
+                    modifiers: r.modifiers & !*lifted,
+                    ..r
+                };
                 for k in diff_keys(keys, &r) {
                     if k.down {
                         *repeat = repeats(k.usage).then(|| Repeat {
@@ -1139,17 +1182,35 @@ impl Pc {
                     }
                     self.out.push(Action::Key(k));
                 }
-                if !is_rollover(&r) {
-                    *keys = r;
+                *keys = r;
+            }
+            Frame::Text(t) => {
+                // The Mac repeats text itself.
+                *repeat = None;
+                let lift = keys.modifiers & NOT_WITH_TEXT;
+                if lift & OPENS_A_MENU != 0 {
+                    self.out.push(Action::MaskModifiers);
                 }
+                let up = KeyReport {
+                    modifiers: keys.modifiers & !lift,
+                    ..*keys
+                };
+                self.out
+                    .extend(diff_keys(keys, &up).into_iter().map(Action::Key));
+                *keys = up;
+                *lifted |= lift;
+                self.out.push(Action::Text(t));
             }
             Frame::Scroll {
                 vertical,
                 horizontal,
-            } => self.out.push(Action::Scroll {
-                vertical,
-                horizontal,
-            }),
+            } => {
+                self.out.extend(press_lifted(keys, lifted));
+                self.out.push(Action::Scroll {
+                    vertical,
+                    horizontal,
+                });
+            }
             _ => {}
         }
     }

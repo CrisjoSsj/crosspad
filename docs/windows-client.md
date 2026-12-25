@@ -422,6 +422,8 @@ A held key stops repeating after 1.5 seconds without a frame from the Mac, becau
 
 **TEXT.** Checked with `crosspad-probe text` in a window of its own: symbols of another layout, `(` with Shift down, `é` twice with Alt down, `ñ` with Ctrl and with the Windows key down, an emoji of two units, and a letter after text. The menu stayed closed and nothing stayed pressed; in the same window a lone Alt does open it, so the check can fail. The log holds none of it.
 
+**Slice 7, started.** _Abrir al iniciar Windows_ is in the menu, off by default. It writes the current user's `Run` key and follows Task Manager's own switch, so the mark shows what will really happen. Still to do: the Windows CI job, the README section and the measurements.
+
 ### Long push back
 
 Settled: the width travels in ENTERED, and the threshold is the larger of 4000 and that width plus 1000. Both sides do it.

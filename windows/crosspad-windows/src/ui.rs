@@ -46,6 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
 };
 
+use crate::autostart::Autostart;
 use crate::desktop;
 use crate::net::{self, Command, Exposure, Net, Shared};
 use crate::netcheck;
@@ -66,6 +67,7 @@ const ID_MAIN_MAC: usize = 3;
 const ID_PAIR: usize = 4;
 const ID_PRIVATE: usize = 5;
 const ID_QUIT: usize = 6;
+const ID_AUTOSTART: usize = 7;
 
 const BUTTON_MATCH: i32 = 100;
 const BUTTON_CONTINUE: i32 = 101;
@@ -561,13 +563,28 @@ fn show_menu(x: i32, y: i32) {
                 a.text.the_mac(),
                 a.text.pair(),
                 a.text.make_private(),
+                a.text.autostart(),
                 a.text.quit(),
             ),
         )
     }) else {
         return;
     };
-    let (line, on, main, public, share, main_label, laptop, mac, pair, private, quit_label) = items;
+    let (
+        line,
+        on,
+        main,
+        public,
+        share,
+        main_label,
+        laptop,
+        mac,
+        pair,
+        private,
+        autostart,
+        quit_label,
+    ) = items;
+    let opens_at_start = starts_with_windows();
     // SAFETY: menus are created, shown modally and destroyed on this thread.
     let chosen = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -601,6 +618,12 @@ fn show_menu(x: i32, y: i32) {
             add(menu, MF_STRING, ID_PRIVATE, private);
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let mark = if opens_at_start {
+            MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        add(menu, mark, ID_AUTOSTART, autostart);
         add(menu, MF_STRING, ID_QUIT, quit_label);
         let _ = SetForegroundWindow(hwnd);
         let id = TrackPopupMenu(
@@ -626,8 +649,32 @@ fn show_menu(x: i32, y: i32) {
         ID_MAIN_MAC => send(Command::Core(Input::ChooseMain(Main::Mac))),
         ID_PAIR => start_pairing(),
         ID_PRIVATE => open_network_settings(),
+        ID_AUTOSTART => toggle_autostart(),
         ID_QUIT => quit(),
         _ => {}
+    }
+}
+
+fn starts_with_windows() -> bool {
+    std::env::current_exe().is_ok_and(|exe| Autostart::windows().is_on(&exe))
+}
+
+fn toggle_autostart() {
+    let result = std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|exe| {
+            let a = Autostart::windows();
+            a.set(&exe, !a.is_on(&exe))
+        });
+    if let Err(e) = result {
+        log(&format!("changing the automatic start failed: {e}"));
+        let t = Text { lang: lang() };
+        ask(
+            t.autostart_failed_title(),
+            t.autostart_failed_body(),
+            &[],
+            TDCBF_CLOSE_BUTTON,
+        );
     }
 }
 

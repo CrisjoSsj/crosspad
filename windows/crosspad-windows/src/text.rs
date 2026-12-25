@@ -54,6 +54,21 @@ impl Text {
             "Mark the network as private…",
         )
     }
+    pub fn autostart(&self) -> &'static str {
+        self.pick("Abrir al iniciar Windows", "Open when Windows starts")
+    }
+    pub fn autostart_failed_title(&self) -> &'static str {
+        self.pick(
+            "No se pudo cambiar el inicio automático",
+            "Automatic start could not be changed",
+        )
+    }
+    pub fn autostart_failed_body(&self) -> &'static str {
+        self.pick(
+            "Windows no dejó guardar el cambio. Puedes hacerlo en Configuración, en Aplicaciones, Inicio.",
+            "Windows did not let Crosspad save the change. You can do it in Settings, under Apps, Startup.",
+        )
+    }
     pub fn quit(&self) -> &'static str {
         self.pick("Salir", "Quit")
     }
